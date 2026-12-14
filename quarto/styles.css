@@ -1,0 +1,17 @@
+body { color: #21333e; line-height: 1.75; }
+h1,h2,h3,h4 { color: #183b4e; }
+h2 { margin-top: 2.8rem; padding-bottom: .45rem; border-bottom: 1px solid #dbe4e9; }
+.quarto-title-block .quarto-title-banner { background: #f1f6f8; }
+.intro { font-size: 1.15rem; max-width: 76ch; margin: 1.5rem 0 2.5rem; }
+.report-card { border: 1px solid #dbe4e9; border-radius: 10px; padding: 1.5rem; height: 100%; background: #f8fafb; }
+.report-card h3 { margin-top: 0; }
+.python-code { margin: 1.5rem 0 1rem; border: 1px solid #dbe4e9; border-radius: 7px; padding: .7rem 1rem; }
+.python-code summary { cursor: pointer; font-weight: 600; color: #25617c; }
+.python-code[open] summary { margin-bottom: .8rem; }
+pre { font-size: .84rem; }
+.math.display { overflow-x: auto; padding: .6rem 0; }
+.analysis-figure { max-width: 100%; height: auto; }
+figcaption { color: #5b6d78; font-size: .9rem; text-align: center; }
+table { font-size: .94rem; }
+.table-responsive { overflow-x: auto; }
+@media (max-width: 767px) { body { line-height: 1.65; } .report-card { margin-bottom: 1rem; } }

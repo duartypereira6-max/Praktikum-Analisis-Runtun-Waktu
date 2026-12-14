@@ -1,0 +1,9 @@
+# Untuk menjalankan ulang notebook; render situs statis tidak memerlukan Python.
+numpy
+pandas
+matplotlib
+seaborn
+statsmodels
+scipy
+nbformat
+ipykernel

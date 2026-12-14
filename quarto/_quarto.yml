@@ -1,0 +1,41 @@
+project:
+  type: website
+  output-dir: _site
+  render:
+  - index.qmd
+  - praktikum-var.qmd
+  - praktikum-kalman.qmd
+  resources:
+  - notebooks/*.ipynb
+  - airline-passengers.csv
+website:
+  title: Praktikum Runtun Waktu
+  navbar:
+    background: '#183b4e'
+    foreground: '#ffffff'
+    left:
+    - href: index.qmd
+      text: Beranda
+    - href: praktikum-var.qmd
+      text: P12 · VAR
+    - href: praktikum-kalman.qmd
+      text: P13 · Kalman
+  page-footer:
+    left: Carol Dupino Pereira · NIM 52250051
+    right: Analisis Runtun Waktu · Praktikum 12–13
+  search: true
+lang: id
+format:
+  html:
+    theme: cosmo
+    css: styles.css
+    toc: true
+    toc-depth: 4
+    toc-title: Daftar isi
+    anchor-sections: true
+    code-copy: true
+    smooth-scroll: true
+    html-math-method: mathjax
+    link-external-newwindow: true
+execute:
+  enabled: false

@@ -1,0 +1,1052 @@
+---
+title: Pertemuan 12 — Vector Autoregression
+subtitle: Praktikum Analisis Runtun Waktu · SDT-3329
+author:
+- name: Carol Dupino Pereira
+  affiliation: NIM 52250051
+date: '2026-12-14'
+date-format: D MMMM YYYY
+description: Materi praktikum, kode, hasil analisis, pembahasan latihan, dan logbook.
+---
+
+
+::: {.callout-note collapse="true"}
+## Tentang laporan
+
+Laporan ini menampilkan materi dan hasil yang tersimpan pada notebook, termasuk grafik, jawaban latihan, dan logbook. Materi dosen tetap dipertahankan; penjelasan tambahan ditempatkan pada jawaban latihan. Kode Python dapat dibuka pada setiap panel dan tidak dihitung ulang ketika laporan dirender. Untuk menjalankan ulang analisis, unduh notebook di bawah.
+:::
+
+
+[Unduh notebook Python](notebooks/P12_Vector_Autoregression.ipynb){.btn .btn-outline-primary}
+
+
+
+**Program Studi Sains Data · Fakultas Digital, Desain dan Bisnis · Institut Teknologi Sains Bandung**
+Semester 6 · 3 SKS (T: 2, P: 1) · Mata kuliah syarat: Statistika Komputasi, Pemrograman Statistika, Aljabar Linear ·
+Dosen pengampu: Bakti Siregar, S.Si., M.Sc
+
+***
+### Keselarasan dengan RPS (OBE)
+
+| Komponen | Isi |
+|---|---|
+| **Kemampuan akhir (Sub-CPMK)** | Mahasiswa mampu memahami konsep dasar dan contoh aplikasi model VAR untuk peramalan multi-series. |
+| **CPL / CPMK** | CPL-1 · CPL-2 · CPMK-5 |
+| **Indikator** | Mampu menjelaskan kapan model VAR digunakan dan menginterpretasi hasil dari model VAR sederhana. |
+| **Kriteria penilaian** | Ketepatan penjelasan konsep dan contoh aplikasi VAR. |
+| **Materi pembelajaran** | Konsep VAR, identifikasi orde VAR, Impulse Response Function (IRF), Forecast Error Variance Decomposition (FEVD), aplikasi VAR. |
+| **Konsep pemrograman** | Pemrograman matriks: menyusun matriks lag, estimasi OLS bertumpuk, matriks pendamping (*companion*) untuk IRF (bagian 🧠) |
+| **Bobot penilaian minggu ini** | 3% |
+| **Alokasi waktu** | TM 2 × 50′ · Praktikum 1 × 170′ · PT 2 × 60′ · BM 2 × 60′ |
+| **Keterkaitan tugas (RTM)** | Tugas 3 (P12–P15): Proyek Model Lanjutan — dimulai (opsi VAR) |
+| **Pustaka** | Shumway & Stoffer (2017) Bab 5.6; Tsay (2010) Bab 8; Hyndman & Athanasopoulos (2021) Bab 12.3 |
+
+**Dataset:** Makroekonomi AS kuartalan 1959–2009 (statsmodels macrodata): PDB riil, konsumsi riil, investasi riil
+**Pustaka Python:** pandas · NumPy · Matplotlib · seaborn · statsmodels
+
+### Peta notebook
+
+| Bagian | Isi | Indikator RPS |
+|---|---|---|
+| 1 | Mengapa multi-series? Persamaan VAR(p) dan kapan VAR digunakan | **Menjelaskan kapan VAR digunakan** |
+| 2 | Persiapan: stasioneritas setiap deret | — |
+| 3 | Identifikasi orde VAR (AIC, BIC, HQIC, FPE) | Identifikasi orde VAR |
+| 4 | Estimasi VAR **dari nol** dengan aljabar matriks; stabilitas | Interpretasi VAR sederhana |
+| 5 | Kausalitas Granger | Interpretasi VAR |
+| 6 | Impulse Response Function (IRF) dan FEVD | **IRF dan FEVD** |
+| 7 | Peramalan: VAR vs model univariat | Aplikasi model VAR |
+| 8 | 🧠 Konsep pemrograman: matriks lag, OLS bertumpuk, matriks pendamping | — |
+| 9 | Latihan (Tugas 3), ringkasan, logbook | — |
+
+### Cara menggunakan notebook ini
+
+- Jalankan sel berurutan (Google Colab atau Jupyter lokal). Di Colab, `statsmodels` sudah tersedia; `arch` (P11) dipasang dengan `pip install arch`.
+- Sel **LATIHAN** berisi `TODO`; lengkapi selama praktikum. Bagian 🧠 **Konsep Pemrograman** menjelaskan prinsip di balik kode,
+  bukan sekadar cara memanggil pustaka.
+- Penilaian memakai rubrik RPS — *Kualitas Implementasi (Kode & Model)* dan *Interpretasi & Visualisasi Hasil* — serta
+  Rubrik PRAKTIKUM (eksekusi 40%, pembersihan data 35%, penanganan error & modularitas 25%).
+- Unggah notebook dan logbook ke LMS/Virtual Lab setelah praktikum.
+
+***
+## 0. Persiapan
+
+<details class="python-code">
+<summary>Kode Python · sel 1</summary>
+
+```python
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+import warnings
+
+warnings.filterwarnings('ignore')
+sns.set_theme(style='whitegrid', palette='deep')
+plt.rcParams.update({'figure.dpi': 110, 'font.size': 9, 'figure.figsize': (10, 3.4)})
+pd.set_option('display.width', 140)
+RANDOM_STATE = 42
+import statsmodels.api as sm
+from statsmodels.tsa.api import VAR
+from statsmodels.tsa.ar_model import AutoReg
+from statsmodels.tsa.stattools import adfuller
+
+mac = sm.datasets.macrodata.load_pandas().data
+mac.index = pd.period_range('1959Q1', periods=len(mac), freq='Q').to_timestamp(); mac = mac.asfreq('QS')
+level = mac[['realgdp', 'realcons', 'realinv']]
+data = (100 * np.log(level).diff()).dropna()
+data.columns = ['PDB', 'konsumsi', 'investasi']
+print(data.shape); data.describe().round(2)
+```
+
+</details>
+
+
+```text
+(202, 3)
+```
+
+
+::: {.table-responsive}
+<div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>PDB</th>
+      <th>konsumsi</th>
+      <th>investasi</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>count</th>
+      <td>202.00</td>
+      <td>202.00</td>
+      <td>202.00</td>
+    </tr>
+    <tr>
+      <th>mean</th>
+      <td>0.78</td>
+      <td>0.84</td>
+      <td>0.81</td>
+    </tr>
+    <tr>
+      <th>std</th>
+      <td>0.88</td>
+      <td>0.69</td>
+      <td>4.68</td>
+    </tr>
+    <tr>
+      <th>min</th>
+      <td>-2.07</td>
+      <td>-2.30</td>
+      <td>-19.32</td>
+    </tr>
+    <tr>
+      <th>25%</th>
+      <td>0.33</td>
+      <td>0.44</td>
+      <td>-1.52</td>
+    </tr>
+    <tr>
+      <th>50%</th>
+      <td>0.77</td>
+      <td>0.85</td>
+      <td>1.02</td>
+    </tr>
+    <tr>
+      <th>75%</th>
+      <td>1.27</td>
+      <td>1.28</td>
+      <td>3.50</td>
+    </tr>
+    <tr>
+      <th>max</th>
+      <td>3.86</td>
+      <td>2.77</td>
+      <td>12.21</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+:::
+
+
+***
+## 1. Mengapa Multi-Series?
+
+Konsumsi memengaruhi PDB, PDB memengaruhi investasi, dan investasi kembali memengaruhi PDB. Model univariat memperlakukan setiap
+deret secara terpisah; **VAR** (Sims, 1980) memodelkan semua deret **bersama**, setiap variabel dijelaskan oleh lag **semua** variabel:
+
+$$\mathbf y_t = \mathbf c + A_1\mathbf y_{t-1} + \dots + A_p\mathbf y_{t-p} + \boldsymbol\varepsilon_t, \qquad \boldsymbol\varepsilon_t \sim (\mathbf 0, \Sigma)$$
+
+Untuk K = 3 variabel dan p = 2, setiap matriks $A_i$ berukuran 3×3 → 3 + 2·9 = 21 koefisien rata-rata. Parameter tumbuh dengan $K^2 p$.
+
+| Kapan VAR tepat | Kapan tidak |
+|---|---|
+| Beberapa deret stasioner yang saling memengaruhi | Satu deret target dengan prediktor eksogen → ARIMAX/regresi dinamis |
+| Analisis kebijakan: "apa dampak guncangan X terhadap Y?" (IRF) | Puluhan variabel dengan data pendek → parameter terlalu banyak |
+| Peramalan bersama yang konsisten | Deret non-stasioner yang berkointegrasi → VECM |
+
+<details class="python-code">
+<summary>Kode Python · sel 2</summary>
+
+```python
+fig, axs = plt.subplots(3, 1, figsize=(10, 6), sharex=True)
+for a, k, w in zip(axs, data.columns, ['#2d3748', '#2f855a', '#c53030']):
+    a.plot(data[k], color=w, lw=.9); a.axhline(0, c='k', lw=.5); a.set_ylabel(f'{k} (%)')
+axs[0].set_title('Pertumbuhan kuartalan: investasi jauh lebih bergejolak dan turun tajam di setiap resesi'); plt.tight_layout(); plt.show()
+print('Korelasi sezaman:'); print(data.corr().round(2))
+print('Korelasi investasi(t) dengan PDB(t-1):', round(data.investasi.corr(data.PDB.shift(1)), 3),
+      '| PDB(t) dengan investasi(t-1):', round(data.PDB.corr(data.investasi.shift(1)), 3))
+```
+
+</details>
+
+
+![Visualisasi 1 — Pertemuan 12 — Vector Autoregression](assets/praktikum-var-01.png){.analysis-figure}
+
+
+```text
+Korelasi sezaman:
+            PDB  konsumsi  investasi
+PDB        1.00      0.66       0.82
+konsumsi   0.66      1.00       0.28
+investasi  0.82      0.28       1.00
+Korelasi investasi(t) dengan PDB(t-1): 0.278 | PDB(t) dengan investasi(t-1): 0.197
+```
+
+
+***
+## 2. Stasioneritas Setiap Deret
+
+VAR standar memerlukan deret **stasioner** (atau berkointegrasi untuk VECM). Level PDB/konsumsi/investasi memiliki akar unit (P2);
+laju pertumbuhannya stasioner.
+
+<details class="python-code">
+<summary>Kode Python · sel 3</summary>
+
+```python
+tab = pd.DataFrame({k: {'ADF p level (log)': adfuller(np.log(level[c]), autolag='AIC')[1], 'ADF p pertumbuhan': adfuller(data[k], autolag='AIC')[1]}
+                    for k, c in zip(data.columns, level.columns)}).T
+print(tab.round(4))
+```
+
+</details>
+
+
+```text
+           ADF p level (log)  ADF p pertumbuhan
+PDB                   0.3828                0.0
+konsumsi              0.4597                0.0
+investasi             0.5694                0.0
+```
+
+
+***
+## 3. Identifikasi Orde VAR
+
+Kriteria informasi multivariat memakai determinan matriks kovarians residu: $\text{AIC}(p) = \ln|\hat\Sigma_p| + \frac{2pK^2}{T}$,
+BIC mengganti $2$ dengan $\ln T$. Semua orde dibandingkan pada sampel yang sama (p_maks pengamatan pertama dibuang).
+
+<details class="python-code">
+<summary>Kode Python · sel 4</summary>
+
+```python
+model = VAR(data)
+sel = model.select_order(maxlags=8)
+print(sel.summary())
+print('Pilihan:', sel.selected_orders)
+```
+
+</details>
+
+
+```text
+ VAR Order Selection (* highlights the minimums) 
+=================================================
+      AIC         BIC         FPE         HQIC   
+-------------------------------------------------
+0    -0.08408    -0.03355      0.9194    -0.06362
+1    -0.3953*    -0.1932*     0.6735*    -0.3134*
+2     -0.3843    -0.03052      0.6810     -0.2410
+3     -0.3817      0.1237      0.6829     -0.1770
+4     -0.3789      0.2780      0.6850     -0.1129
+5     -0.3642      0.4444      0.6956    -0.03677
+6     -0.3265      0.6336      0.7228     0.06230
+7     -0.3031      0.8086      0.7407      0.1470
+8     -0.2953      0.9680      0.7475      0.2162
+-------------------------------------------------
+Pilihan: {'aic': np.int64(1), 'bic': np.int64(1), 'hqic': np.int64(1), 'fpe': np.int64(1)}
+```
+
+
+> Keempat kriteria sepakat: **p = 1**. Umumnya AIC/FPE cenderung memilih orde lebih besar daripada BIC/HQIC; kesepakatan di sini
+> menunjukkan dinamika pertumbuhan kuartalan memang pendek. Dengan K = 3 setiap tambahan lag menambah 9 parameter — bukti untuk
+> menambahkannya harus kuat.
+
+***
+## 4. Estimasi VAR dari Nol
+
+Karena setiap persamaan memiliki regresor yang **sama** (konstanta + semua lag), VAR dapat diestimasi dengan OLS untuk semua
+persamaan sekaligus: $\hat B = (X^\top X)^{-1} X^\top Y$, dengan $Y$ berukuran T×K dan $X$ berukuran T×(1 + Kp).
+
+<details class="python-code">
+<summary>Kode Python · sel 5</summary>
+
+```python
+p = sel.selected_orders['bic'] if sel.selected_orders['bic'] > 0 else 1
+
+def matriks_lag(Y, p):
+    """Menyusun X = [1, y_{t-1}, ..., y_{t-p}] dan target Y_t (baris = waktu)."""
+    Y = np.asarray(Y, float); T = len(Y)
+    X = np.column_stack([np.ones(T - p)] + [Y[p - i:T - i] for i in range(1, p + 1)])
+    return X, Y[p:]
+
+def var_ols(Y, p):
+    X, Yt = matriks_lag(Y, p)
+    B = np.linalg.solve(X.T @ X, X.T @ Yt)                # (1+Kp) x K — semua persamaan sekaligus
+    E = Yt - X @ B
+    Sigma = E.T @ E / (len(Yt) - X.shape[1])
+    K = Yt.shape[1]
+    A = [B[1 + K * i:1 + K * (i + 1)].T for i in range(p)] # A_i berukuran K x K
+    return B[0], A, Sigma, E
+
+c, A, Sigma, E = var_ols(data, p)
+hasil = model.fit(p)
+print(f'Orde p = {p}')
+print('A1 (dari nol):'); print(pd.DataFrame(A[0], index=data.columns, columns=[f'{k}(t-1)' for k in data.columns]).round(3))
+print('\nSama dengan statsmodels?', np.allclose(A[0], hasil.coefs[0]), '| konstanta sama?', np.allclose(c, hasil.intercept))
+print('Korelasi residu (guncangan sezaman):'); print(pd.DataFrame(np.corrcoef(E.T), index=data.columns, columns=data.columns).round(2))
+```
+
+</details>
+
+
+```text
+Orde p = 1
+A1 (dari nol):
+           PDB(t-1)  konsumsi(t-1)  investasi(t-1)
+PDB          -0.338          0.746           0.058
+konsumsi     -0.134          0.328           0.043
+investasi    -2.221          4.586           0.301
+
+Sama dengan statsmodels? True | konstanta sama? True
+Korelasi residu (guncangan sezaman):
+            PDB  konsumsi  investasi
+PDB        1.00      0.61       0.76
+konsumsi   0.61      1.00       0.14
+investasi  0.76      0.14       1.00
+```
+
+
+<details class="python-code">
+<summary>Kode Python · sel 6</summary>
+
+```python
+def pendamping(A):
+    """Matriks pendamping (companion) Kp x Kp: VAR(p) ditulis sebagai VAR(1) berdimensi besar."""
+    K, p = A[0].shape[0], len(A)
+    F = np.zeros((K * p, K * p)); F[:K] = np.hstack(A)
+    if p > 1: F[K:, :-K] = np.eye(K * (p - 1))
+    return F
+nilai_eigen = np.abs(np.linalg.eigvals(pendamping(A)))
+print('|nilai eigen| matriks pendamping:', np.round(np.sort(nilai_eigen)[::-1], 3))
+print('VAR stabil (semua < 1)?', (nilai_eigen < 1).all(), '| statsmodels:', hasil.is_stable())
+print(f'Rata-rata jangka panjang (I − ΣA)^-1 c = {np.linalg.solve(np.eye(3) - sum(A), c).round(3)} vs rata-rata sampel {data.mean().values.round(3)}')
+```
+
+</details>
+
+
+```text
+|nilai eigen| matriks pendamping: [0.459 0.183 0.015]
+VAR stabil (semua < 1)? True | statsmodels: True
+Rata-rata jangka panjang (I − ΣA)^-1 c = [0.764 0.831 0.763] vs rata-rata sampel [0.776 0.837 0.814]
+```
+
+
+***
+## 5. Kausalitas Granger
+
+$x$ dikatakan **Granger-menyebabkan** $y$ bila lag $x$ membantu meramal $y$ di luar informasi lag $y$ sendiri (uji F bahwa semua
+koefisien lag $x$ pada persamaan $y$ = 0). Ini kausalitas **prediktif**, bukan sebab-akibat struktural.
+
+<details class="python-code">
+<summary>Kode Python · sel 7</summary>
+
+```python
+baris = []
+for sebab in data.columns:
+    for akibat in data.columns:
+        if sebab != akibat:
+            t = hasil.test_causality(akibat, [sebab], kind='f')
+            baris.append({'apakah ...': sebab, '... Granger-menyebabkan ...': akibat, 'F': t.test_statistic, 'p-value': t.pvalue})
+print(pd.DataFrame(baris).round(4).sort_values('p-value').to_string(index=False))
+```
+
+</details>
+
+
+```text
+apakah ... ... Granger-menyebabkan ...       F  p-value
+  konsumsi                   investasi 45.4047   0.0000
+  konsumsi                         PDB 32.7476   0.0000
+       PDB                   investasi  6.1154   0.0137
+ investasi                         PDB  5.2242   0.0226
+ investasi                    konsumsi  3.8937   0.0489
+       PDB                    konsumsi  0.8398   0.3598
+```
+
+
+> Pertumbuhan **konsumsi** membantu meramal PDB dan investasi kuartal berikutnya, sedangkan arah sebaliknya lebih lemah — sejalan
+> dengan pandangan bahwa konsumsi rumah tangga (yang berbasis ekspektasi pendapatan permanen) memuat informasi tentang arah ekonomi.
+> Ingat: Granger hanya menyatakan **daya prediksi**; variabel ketiga yang tidak dimodelkan dapat menjelaskan kedua deret.
+
+***
+## 6. Impulse Response Function (IRF) dan FEVD
+
+**IRF** menjawab: bila terjadi guncangan satu simpangan baku pada variabel j hari ini, bagaimana respons variabel i pada h kuartal
+ke depan? Karena guncangan antarvariabel berkorelasi sezaman, guncangan **diortogonalkan** dengan dekomposisi Cholesky
+$\Sigma = PP^\top$ — dan hasilnya **bergantung pada urutan variabel** (variabel pertama dianggap tidak bereaksi sezaman terhadap yang lain).
+
+**FEVD** menjawab: berapa persen varians galat ramalan h langkah variabel i disebabkan guncangan variabel j?
+
+<details class="python-code">
+<summary>Kode Python · sel 8</summary>
+
+```python
+irf = hasil.irf(12)
+fig = irf.plot(orth=True, figsize=(11, 8)); fig.suptitle('IRF ortogonal (urutan Cholesky: PDB → konsumsi → investasi)', y=1.01)
+plt.tight_layout(); plt.show()
+oi = irf.orth_irfs
+print('Respons investasi terhadap guncangan konsumsi (1 SD), kuartal 0–4:', oi[:5, 2, 1].round(3))
+print('Respons kumulatif PDB terhadap guncangan investasi setelah 12 kuartal:', irf.orth_cum_effects[12, 0, 2].round(3))
+```
+
+</details>
+
+
+![Visualisasi 2 — Pertemuan 12 — Vector Autoregression](assets/praktikum-var-02.png){.analysis-figure}
+
+
+```text
+Respons investasi terhadap guncangan konsumsi (1 SD), kuartal 0–4: [-1.617  1.906  0.386  0.267  0.106]
+Respons kumulatif PDB terhadap guncangan investasi setelah 12 kuartal: 0.232
+```
+
+
+<details class="python-code">
+<summary>Kode Python · sel 9</summary>
+
+```python
+fevd = hasil.fevd(12)
+for i, k in enumerate(data.columns):
+    print(f'FEVD {k:<9} h=1: ' + ', '.join(f'{data.columns[j]} {fevd.decomp[i, 0, j]:.0%}' for j in range(3)) +
+          f'  |  h=12: ' + ', '.join(f'{data.columns[j]} {fevd.decomp[i, 11, j]:.0%}' for j in range(3)))
+# Kepekaan terhadap urutan Cholesky
+urut = data[['investasi', 'konsumsi', 'PDB']]
+f2 = VAR(urut).fit(p).fevd(12)
+print('\nUrutan dibalik (investasi → konsumsi → PDB): FEVD PDB h=12 =',
+      ', '.join(f'{urut.columns[j]} {f2.decomp[2, 11, j]:.0%}' for j in range(3)))
+```
+
+</details>
+
+
+```text
+FEVD PDB       h=1: PDB 100%, konsumsi 0%, investasi 0%  |  h=12: PDB 85%, konsumsi 13%, investasi 2%
+FEVD konsumsi  h=1: PDB 37%, konsumsi 63%, investasi 0%  |  h=12: PDB 39%, konsumsi 59%, investasi 2%
+FEVD investasi h=1: PDB 58%, konsumsi 16%, investasi 26%  |  h=12: PDB 49%, konsumsi 29%, investasi 22%
+
+Urutan dibalik (investasi → konsumsi → PDB): FEVD PDB h=12 = investasi 47%, konsumsi 38%, PDB 15%
+```
+
+
+> - Guncangan konsumsi (yang **ortogonal** terhadap PDB pada urutan ini) berasosiasi dengan investasi **turun** di kuartal yang
+>   sama (−1,6) — bila PDB dianggap tetap, konsumsi naik berarti komponen lain PDB turun (identitas pendapatan nasional) — lalu
+>   **naik** tajam di kuartal berikutnya (+1,9; efek akselerator). Respons memudar dalam ±4 kuartal karena VAR stabil (nilai eigen
+>   terbesar 0,46). Tafsiran IRF ortogonal selalu bergantung pada asumsi urutan.
+> - FEVD: pada urutan pertama, sebagian besar ketidakpastian PDB "dijatahkan" ke guncangan PDB sendiri; ketika urutan dibalik,
+>   jatah itu berpindah ke investasi dan konsumsi. **Urutan Cholesky adalah asumsi**, bukan temuan — laporkan dan justifikasi
+>   urutan yang dipakai (mis. variabel yang paling lambat bereaksi ditaruh pertama), atau periksa kepekaan hasil.
+
+***
+## 7. Peramalan: VAR vs Model Univariat
+
+<details class="python-code">
+<summary>Kode Python · sel 10</summary>
+
+```python
+def mae(a, f): return float(np.mean(np.abs(np.asarray(a) - np.asarray(f))))
+h, awal = 4, 140
+gal_var, gal_ar = [], []
+for asal in range(awal, len(data) - h + 1, 2):
+    latih, uji = data.iloc[:asal], data.iloc[asal:asal + h]
+    fv = VAR(latih).fit(p).forecast(latih.values[-p:], h)
+    fa = np.column_stack([AutoReg(latih[k], lags=p, trend='c').fit().forecast(h) for k in data.columns])
+    gal_var.append(np.abs(uji.values - fv)); gal_ar.append(np.abs(uji.values - fa))
+gv, ga = np.mean(gal_var, axis=(0, 1)), np.mean(gal_ar, axis=(0, 1))
+print(f'Rolling origin ({len(gal_var)} asal, h = 1..{h}) — MAE per variabel:')
+print(pd.DataFrame({'VAR': gv, f'AR({p}) univariat': ga, 'rasio VAR/AR': gv / ga}, index=data.columns).round(3))
+fc = hasil.forecast_interval(data.values[-p:], steps=8)
+print('\nRamalan VAR 2009Q4–2011Q3 pertumbuhan PDB (%):', fc[0][:, 0].round(2))
+```
+
+</details>
+
+
+```text
+Rolling origin (30 asal, h = 1..4) — MAE per variabel:
+             VAR  AR(1) univariat  rasio VAR/AR
+PDB        0.436            0.458         0.951
+konsumsi   0.379            0.386         0.981
+investasi  2.432            2.600         0.935
+
+Ramalan VAR 2009Q4–2011Q3 pertumbuhan PDB (%): [0.79 0.78 0.77 0.77 0.77 0.76 0.76 0.76]
+```
+
+
+> VAR hanya sedikit lebih baik — atau setara — dibanding AR univariat untuk peramalan. Ini temuan umum: nilai utama VAR sering
+> terletak pada **analisis struktural** (IRF, FEVD, Granger), sementara keunggulan ramalannya bergantung pada seberapa kuat hubungan
+> lintas-variabel. Periode uji di sini mencakup resesi 2008 yang sulit diramal model mana pun.
+
+***
+## 8. 🧠 Konsep Pemrograman — Pemrograman Matriks
+
+| Konsep | Di notebook ini |
+|---|---|
+| **Susun sekali, pakai berkali-kali** | `matriks_lag` membangun X untuk semua persamaan; satu `solve` memberi K persamaan sekaligus |
+| **`solve` bukan `inv`** | `np.linalg.solve(X'X, X'Y)` lebih cepat dan stabil secara numerik daripada `inv(X'X) @ X'Y` |
+| **Reformulasi** | VAR(p) → VAR(1) dengan matriks pendamping: stabilitas = nilai eigen, IRF = pangkat matriks |
+| **Kompleksitas parameter** | K²p koefisien — fungsi kecil untuk menghitungnya membantu memutuskan orde maksimum yang wajar |
+
+IRF non-ortogonal dari nol: respons pada horizon h = blok kiri-atas $F^h$.
+
+<details class="python-code">
+<summary>Kode Python · sel 11</summary>
+
+```python
+def irf_dari_nol(A, Sigma, H=12, orth=True):
+    K = A[0].shape[0]; F = pendamping(A); P = np.linalg.cholesky(Sigma) if orth else np.eye(K)
+    out, Fh = [], np.eye(F.shape[0])
+    for h in range(H + 1):
+        out.append(Fh[:K, :K] @ P); Fh = F @ Fh
+    return np.array(out)                                      # (H+1) x K x K
+ir = irf_dari_nol(A, Sigma)
+print('IRF ortogonal dari nol sama dengan statsmodels?', np.allclose(ir, irf.orth_irfs, atol=1e-8))
+for K_ in [3, 6, 10]:
+    for p_ in [2, 4]:
+        print(f'K = {K_:>2}, p = {p_}: {K_ * K_ * p_ + K_:>4} koefisien rata-rata (+ {K_ * (K_ + 1) // 2} kovarians)')
+```
+
+</details>
+
+
+```text
+IRF ortogonal dari nol sama dengan statsmodels? True
+K =  3, p = 2:   21 koefisien rata-rata (+ 6 kovarians)
+K =  3, p = 4:   39 koefisien rata-rata (+ 6 kovarians)
+K =  6, p = 2:   78 koefisien rata-rata (+ 21 kovarians)
+K =  6, p = 4:  150 koefisien rata-rata (+ 21 kovarians)
+K = 10, p = 2:  210 koefisien rata-rata (+ 55 kovarians)
+K = 10, p = 4:  410 koefisien rata-rata (+ 55 kovarians)
+```
+
+
+***
+## 9. Latihan
+
+### LATIHAN 1 — Tugas 3 (opsi VAR)
+Pilih 2–4 deret makroekonomi Indonesia (mis. inflasi, BI rate, kurs, PDB dari BPS/BI) atau kumpulan data multi-series lain. Periksa
+stasioneritas, pilih orde, estimasi VAR, uji Granger, interpretasikan IRF & FEVD (dengan justifikasi urutan Cholesky), dan bandingkan
+ramalan dengan model univariat.
+
+#### Jawaban Latihan 1 — Tujuan, rumus, dan tahapan
+
+**A. Tujuan dan data yang digunakan**
+
+Latihan ini menilai apakah riwayat konsumsi dan investasi membantu meramalkan pertumbuhan PDB, sekaligus mempelajari hubungan ketiga variabel. Dataset alternatif yang dipilih adalah makroekonomi AS dari `statsmodels`, sesuai pilihan kumpulan data multi-series lain pada soal. Data telah diubah menjadi pertumbuhan kuartalan melalui `100 * log(level).diff()` pada bagian materi.
+
+**B. Rumus yang dipakai**
+
+$$
+\mathbf y_t=\mathbf c+\sum_{i=1}^{p}A_i\mathbf y_{t-i}+\boldsymbol\varepsilon_t,
+\qquad \mathbf y_t=[g_{PDB,t},g_{konsumsi,t},g_{investasi,t}]^\top.
+$$
+
+Di sini p adalah banyak lag kuartal, A matriks hubungan antarlag, dan c konstanta. Koefisien menghubungkan pertumbuhan dengan pertumbuhan, sehingga dampak bersyarat dinyatakan dalam poin persentase.
+
+$$
+\widehat B=(X^\top X)^{-1}X^\top Y,
+\qquad
+\operatorname{MAE}_j=\frac1{12}\sum_{h=1}^{12}|y_{T+h,j}-\widehat y_{T+h|T,j}|.
+$$
+
+X memuat konstanta dan lag seluruh variabel; Y memuat target. Rumus OLS menjelaskan estimasi VAR yang dilakukan pustaka. MAE mengukur rata-rata besar galat tanpa membedakan tandanya; lebih kecil berarti lebih baik.
+
+**C. Tahapan pengerjaan dan alasan setiap langkah**
+
+1. **Pisahkan waktu latih dan uji.** `data.iloc[:-12]` menjadi latih dan `data.iloc[-12:]` menjadi uji. Dari 202 pengamatan pertumbuhan, 190 digunakan untuk pelatihan dan 12 untuk holdout. Pemisahan kronologis mempertahankan arah waktu.
+2. **Periksa stasioneritas pada data latih.** ADF dijalankan per kolom. H0 menyatakan akar unit; p-value di bawah 0,05 mendukung penolakan H0. Tujuannya memeriksa bentuk pertumbuhan sebelum VAR, bukan memilih transformasi menggunakan hasil holdout.
+3. **Pilih orde dengan BIC latih.** `select_order(8)` membandingkan kandidat hingga delapan lag. Kode mengambil pilihan BIC dan membatasi minimal satu lag; pilihan aktual adalah satu. Dengan demikian, orde tidak ditentukan dari data uji.
+4. **Estimasi dan periksa stabilitas.** `fit(p_latih)` menghitung koefisien; `is_stable()` memeriksa apakah pengaruh shock memudar. Koefisien baru tidak harus sama dengan contoh sampel penuh karena akhir sampel latih berbeda.
+5. **Analisis informasi lintas variabel.** Uji Granger dijalankan untuk setiap arah. IRF dan FEVD dihitung pada urutan PDB → konsumsi → investasi. Urutan ini dipertahankan agar sebanding dengan contoh; asumsi bahwa PDB tidak bereaksi sezaman terhadap variabel setelahnya merupakan penyederhanaan, bukan hasil uji.
+6. **Buat pembanding AR.** Tiap variabel dilatih terpisah memakai lag yang sama. AR hanya menerima riwayat variabelnya sendiri, sedangkan VAR menerima riwayat ketiganya.
+7. **Ramalkan 12 kuartal dari satu titik asal.** Kedua model tidak diperbarui dengan aktual di tengah holdout. Untuk horizon lebih dari satu, ramalan sebelumnya digunakan secara rekursif.
+8. **Hitung MAE dan baca grafik.** Selisih aktual–ramalan diabsolutkan dan dirata-ratakan per variabel. Grafik membantu melihat apakah galat terkonsentrasi pada kontraksi ekonomi, bukan hanya membaca satu angka ringkasan.
+
+<details class="python-code">
+<summary>Kode Python · sel 12</summary>
+
+```python
+# Dataset alternatif multi-series: macrodata AS, tersedia lokal melalui statsmodels.
+# Pemilihan lag hanya menggunakan data latih agar evaluasi tidak bocor.
+train, test = data.iloc[:-12], data.iloc[-12:]
+print('ADF data latih:', {k: round(adfuller(train[k])[1], 5) for k in train})
+pilihan_latih = VAR(train).select_order(8)
+p_latih = max(1, int(pilihan_latih.selected_orders['bic']))
+fit_latih = VAR(train).fit(p_latih)
+print('Lag BIC:', p_latih, '| stabil:', fit_latih.is_stable())
+print(fit_latih.summary())
+for target in train:
+    for sebab in train:
+        if sebab != target:
+            print(f'{sebab} -> {target}: p = {fit_latih.test_causality(target, [sebab]).pvalue:.4f}')
+# Urutan PDB, konsumsi, investasi mengikuti contoh; asumsi rekursif ini bukan bukti kausal.
+fit_latih.irf(12).plot(orth=True)
+plt.show()
+print('FEVD horizon 12:')
+print(pd.DataFrame(fit_latih.fevd(12).decomp[:, -1, :], index=train.columns, columns=train.columns).round(3))
+pred_var = fit_latih.forecast(train.values[-p_latih:], len(test))
+pred_ar = np.column_stack([AutoReg(train[k], lags=p_latih, trend='c').fit().forecast(len(test)) for k in train])
+evaluasi_latihan = pd.DataFrame({'MAE VAR': np.abs(test.values-pred_var).mean(axis=0),
+                                'MAE AR': np.abs(test.values-pred_ar).mean(axis=0)}, index=train.columns)
+print('Evaluasi holdout 12 kuartal (tanpa pembaruan model):')
+print(evaluasi_latihan.round(3))
+for k in train:
+    r = evaluasi_latihan.loc[k]
+    print(f'{k}: MAE lebih kecil pada {"VAR" if r["MAE VAR"] < r["MAE AR"] else "AR"}.')
+fig, axs = plt.subplots(3, 1, figsize=(10, 7), sharex=True)
+for j, k in enumerate(train):
+    axs[j].plot(test.index, test[k], label='Aktual')
+    axs[j].plot(test.index, pred_var[:, j], label='VAR')
+    axs[j].plot(test.index, pred_ar[:, j], '--', label='AR')
+    axs[j].set_ylabel(k); axs[j].legend(fontsize=7)
+plt.tight_layout(); plt.show()
+```
+
+</details>
+
+
+```text
+ADF data latih: {'PDB': 0.0, 'konsumsi': 1e-05, 'investasi': 0.0}
+Lag BIC: 1 | stabil: True
+  Summary of Regression Results   
+==================================
+Model:                         VAR
+Method:                        OLS
+Date:           Mon, 14, Dec, 2026
+Time:                     08:41:08
+--------------------------------------------------------------------
+No. of Equations:         3.00000    BIC:                  -0.138727
+Nobs:                     189.000    HQIC:                 -0.261168
+Log likelihood:          -759.978    FPE:                   0.708551
+AIC:                    -0.344553    Det(Omega_mle):        0.665403
+--------------------------------------------------------------------
+Results for equation PDB
+===============================================================================
+                  coefficient       std. error           t-stat            prob
+-------------------------------------------------------------------------------
+const                0.417424         0.096822            4.311           0.000
+L1.PDB              -0.347708         0.180466           -1.927           0.054
+L1.konsumsi          0.708160         0.138302            5.120           0.000
+L1.investasi         0.056012         0.027119            2.065           0.039
+===============================================================================
+
+Results for equation konsumsi
+===============================================================================
+                  coefficient       std. error           t-stat            prob
+-------------------------------------------------------------------------------
+const                0.687344         0.081833            8.399           0.000
+L1.PDB              -0.080116         0.152528           -0.525           0.599
+L1.konsumsi          0.249749         0.116892            2.137           0.033
+L1.investasi         0.032540         0.022921            1.420           0.156
+===============================================================================
+
+Results for equation investasi
+===============================================================================
+                  coefficient       std. error           t-stat            prob
+-------------------------------------------------------------------------------
+const               -1.231991         0.495633           -2.486           0.013
+L1.PDB              -2.543919         0.923806           -2.754           0.006
+L1.konsumsi          4.585730         0.707972            6.477           0.000
+L1.investasi         0.309733         0.138823            2.231           0.026
+===============================================================================
+
+Correlation matrix of residuals
+                  PDB  konsumsi  investasi
+PDB          1.000000  0.607604   0.761112
+konsumsi     0.607604  1.000000   0.140128
+investasi    0.761112  0.140128   1.000000
+
+
+
+konsumsi -> PDB: p = 0.0000
+investasi -> PDB: p = 0.0393
+PDB -> konsumsi: p = 0.5996
+investasi -> konsumsi: p = 0.1563
+PDB -> investasi: p = 0.0061
+konsumsi -> investasi: p = 0.0000
+FEVD horizon 12:
+             PDB  konsumsi  investasi
+PDB        0.868     0.112      0.020
+konsumsi   0.386     0.603      0.011
+investasi  0.481     0.303      0.216
+Evaluasi holdout 12 kuartal (tanpa pembaruan model):
+           MAE VAR  MAE AR
+PDB          0.800   0.805
+konsumsi     0.756   0.756
+investasi    4.617   4.620
+PDB: MAE lebih kecil pada VAR.
+konsumsi: MAE lebih kecil pada AR.
+investasi: MAE lebih kecil pada VAR.
+```
+
+
+![Visualisasi 3 — Pertemuan 12 — Vector Autoregression](assets/praktikum-var-03.png){.analysis-figure}
+
+
+![Visualisasi 4 — Pertemuan 12 — Vector Autoregression](assets/praktikum-var-04.png){.analysis-figure}
+
+
+#### Jawaban Latihan 1 — Pembahasan, perhitungan, dan kesimpulan
+
+**D. Pembahasan output secara berurutan**
+
+**Pemilihan model.** BIC data latih memilih VAR(1), dan pemeriksaan stabilitas menghasilkan `True`. Ini mendukung dinamika yang tidak meledak, tetapi belum menjamin residu bebas pola atau ramalan akurat. Pada persamaan PDB latih, koefisien lag konsumsi sekitar 0,708: dengan lag PDB dan investasi tetap, tambahan satu poin persentase pertumbuhan konsumsi sebelumnya berkaitan dengan tambahan sekitar 0,708 poin persentase prediksi pertumbuhan PDB.
+
+**Hubungan prediktif.** Granger konsumsi → PDB dan konsumsi → investasi memiliki p-value sangat kecil. Sebaliknya, PDB → konsumsi sekitar 0,5996 tidak signifikan pada 5%. Perbedaan arah menunjukkan bahwa hubungan prediktif tidak harus simetris. Pengujian ini bersyarat pada model dan bukan bukti intervensi kausal; hasil sampel penuh pada materi tidak perlu sama dengan hasil latih ini.
+
+**IRF dan FEVD.** Untuk setiap panel IRF, identifikasi dulu variabel sumber shock dan variabel respons, kemudian baca horizon, tanda respons, dan pita ketidakpastiannya. Jika pita mencakup nol, arah respons titik belum cukup sebagai bukti respons yang jelas pada taraf interval tersebut. FEVD PDB latih horizon 12 sekitar 86,8% berasal dari shock PDB, 11,2% konsumsi, dan 2,0% investasi. Jumlahnya 100%; ini pembagian varians galat ramalan, bukan komposisi level PDB.
+
+**E. Perhitungan evaluasi dan artinya**
+
+| Variabel | MAE VAR | MAE AR | Pembacaan |
+|---|---:|---:|---|
+| PDB | 0,800 | 0,805 | VAR sedikit lebih kecil |
+| Konsumsi | 0,756 | 0,756 | Hampir sama setelah pembulatan; AR sedikit lebih kecil sebelum pembulatan |
+| Investasi | 4,617 | 4,620 | VAR sedikit lebih kecil |
+
+Untuk PDB, menggunakan angka tabel yang telah dibulatkan:
+
+$$
+\begin{aligned}
+\Delta\operatorname{MAE}&=0{,}805-0{,}800=0{,}005,\\
+\text{perbaikan relatif}&=\frac{0{,}005}{0{,}805}\times100\%\approx0{,}62\%.
+\end{aligned}
+$$
+
+Jadi, rata-rata galat absolut PDB hanya berkurang sekitar 0,005 poin persentase. MAE investasi jauh lebih besar karena pertumbuhan investasi sendiri jauh lebih bergejolak. Angka holdout ini tidak sama dengan rolling origin pada materi: horizon, asal ramalan, dan cara pembaruan modelnya berbeda.
+
+**F. Hubungan dengan video dan kesimpulan latihan**
+
+Pada transkrip *Vector Auto Regression | Time Series Talk*, apel bulan ini diprediksi dari apel dan pisang bulan sebelumnya. Prinsip yang sama diterapkan pada tiga pertumbuhan ekonomi. Hasil latihan mendukung penggunaan VAR untuk mempelajari interaksi, tetapi tidak menunjukkan keunggulan ramalan yang besar pada holdout ini. Granger, IRF, FEVD, serta evaluasi holdout merupakan pengembangan praktikum atas ide VAR dalam video. Kesimpulan akurasi terbatas pada periode uji dan tidak merupakan uji formal signifikansi selisih MAE.
+
+### LATIHAN 2 — Diagnostik VAR
+Uji autokorelasi residu VAR (`hasil.test_whiteness`) dan normalitas (`hasil.test_normality`). Apakah orde p perlu dinaikkan?
+
+#### Jawaban Latihan 2 — Tujuan, rumus, dan tahapan
+
+**A. Tujuan pemeriksaan**
+
+Model yang koefisiennya berhasil diestimasi belum tentu menjelaskan pola waktu secara memadai. Latihan ini memeriksa apakah residu masih berautokorelasi, apakah distribusi residu konsisten dengan normal multivariat, dan apakah orde perlu ditinjau ulang. Residu adalah aktual dikurangi nilai fitted, bukan galat ramalan holdout.
+
+**B. Hipotesis dan rumus inti**
+
+Whiteness menguji H0 bahwa autokovarians residu sampai batas lag yang diperiksa adalah nol. Dengan residu K dimensi:
+
+$$
+\widehat C_h=\frac1n\sum_{t=h+1}^{n}\widehat e_t\widehat e_{t-h}^{\top}.
+$$
+
+Versi portmanteau terkoreksi yang sesuai `adjusted=True` dapat dituliskan:
+
+$$
+Q_m^{adj}=n^2\sum_{h=1}^{m}\frac{1}{n-h}
+\operatorname{tr}\left(\widehat C_h^\top\widehat C_0^{-1}\widehat C_h\widehat C_0^{-1}\right).
+$$
+
+Di sini n adalah jumlah residu efektif, h lag residu, m batas pengujian, dan `tr` jumlah diagonal matriks. Statistik dinilai dengan distribusi acuan dan derajat bebas sesuai spesifikasi uji. Uji normalitas mempunyai H0 berbeda, yaitu residu mengikuti normal multivariat; ia menilai gabungan penyimpangan skewness dan kurtosis melalui pustaka.
+
+**C. Tahapan pengerjaan**
+
+1. **Mulai dari VAR(1) pada sampel penuh.** Ini model `hasil` yang dipakai pada contoh utama. Diagnostik latihan bukan pengujian ulang VAR latih holdout pada Latihan 1.
+2. **Buat kandidat p=1 sampai 8.** Setiap kandidat diestimasi ulang sehingga menghasilkan residu sendiri.
+3. **Uji whiteness sampai m=12.** `nlags=12` lebih besar daripada seluruh p kandidat, sehingga pengujian mencakup pola residu setelah lag model.
+4. **Gunakan koreksi sampel.** `adjusted=True` mengubah pembobotan kontribusi setiap lag; jangan mencampurnya dengan hasil versi tanpa koreksi.
+5. **Uji normalitas secara terpisah.** Catat p-value normalitas, bukan menganggap hasil whiteness sudah menjawab bentuk distribusi.
+6. **Catat BIC dan stabilitas.** Semua kolom diperlukan untuk menimbang kelayakan, bukan memilih p hanya dari satu p-value.
+7. **Ambil keputusan pada taraf 5%.** Tolak H0 jika p-value<0,05. Gagal menolak H0 bukan bukti mutlak bahwa residu independen atau normal.
+8. **Jawab pertanyaan soal.** Jelaskan kandidat perbaikan beserta pertukaran antara kompleksitas, diagnostik, dan validasi ramalan.
+
+<details class="python-code">
+<summary>Kode Python · sel 13</summary>
+
+```python
+diagnostik = []
+for lag in range(1, 9):
+    fit_d = VAR(data).fit(lag)
+    white = fit_d.test_whiteness(nlags=12, adjusted=True)
+    normal = fit_d.test_normality()
+    diagnostik.append({'p': lag, 'BIC': fit_d.bic, 'p whiteness': white.pvalue,
+                       'p normalitas': normal.pvalue, 'stabil': fit_d.is_stable()})
+diagnostik = pd.DataFrame(diagnostik).set_index('p')
+print(diagnostik.round(4))
+pw = diagnostik.loc[p, 'p whiteness']
+pn = diagnostik.loc[p, 'p normalitas']
+print(f'VAR({p}): {"tolak" if pw < .05 else "gagal menolak"} H0 residu tidak berautokorelasi (p={pw:.4f}).')
+print(f'Normalitas: {"tolak" if pn < .05 else "gagal menolak"} H0 normal multivariat (p={pn:.4g}).')
+print('Jika whiteness ditolak, pertimbangkan lag lebih tinggi bersama BIC dan stabilitas. '
+      'Penolakan normalitas saja tidak mengharuskan penambahan lag; periksa pencilan dan perubahan rezim.')
+print('BIC di tabel memakai panjang sampel berbeda antar-lag; pemilihan orde formal memakai select_order dengan sampel seragam.')
+```
+
+</details>
+
+
+```text
+      BIC  p whiteness  p normalitas  stabil
+p                                           
+1 -0.1077       0.0429        0.0001    True
+2  0.0480       0.0579        0.0001    True
+3  0.2053       0.1700        0.0000    True
+4  0.3363       0.1424        0.0000    True
+5  0.4574       0.0739        0.0000    True
+6  0.6401       0.0307        0.0000    True
+7  0.8062       0.0404        0.0000    True
+8  0.9680       0.0295        0.0001    True
+VAR(1): tolak H0 residu tidak berautokorelasi (p=0.0429).
+Normalitas: tolak H0 normal multivariat (p=6.897e-05).
+Jika whiteness ditolak, pertimbangkan lag lebih tinggi bersama BIC dan stabilitas. Penolakan normalitas saja tidak mengharuskan penambahan lag; periksa pencilan dan perubahan rezim.
+BIC di tabel memakai panjang sampel berbeda antar-lag; pemilihan orde formal memakai select_order dengan sampel seragam.
+```
+
+
+#### Jawaban Latihan 2 — Pembahasan, perhitungan, dan kesimpulan
+
+**D. Membaca hasil diagnostik**
+
+| Pemeriksaan | VAR(1) | VAR(2) | Interpretasi |
+|---|---:|---:|---|
+| p-value whiteness | 0,0429 | 0,0579 | VAR(1) ditolak pada 5%; VAR(2) tidak ditolak pada uji ini |
+| Stabil | Ya | Ya | Dinamika keduanya tidak meledak |
+
+Langkah keputusan VAR(1): 0,0429<0,05 → tolak H0 whiteness → ada bukti pola residu belum seluruhnya dijelaskan. Langkah keputusan VAR(2): 0,0579>0,05 → gagal menolak H0 → kandidat ini lebih layak ditinjau dari sisi diagnostik tersebut. Karena 0,0579 dekat ambang, hindari menganggapnya jaminan model telah benar.
+
+Pada VAR(1), p-value normalitas sekitar 0,00006897. Nilainya di bawah 0,05 sehingga normalitas ditolak. Penolakan ini dapat berkaitan dengan pencilan, ekor distribusi tebal, atau perubahan rezim; pengujian saja tidak menetapkan penyebabnya. Residu dapat tidak normal walaupun bebas autokorelasi, sehingga kedua pemeriksaan harus dibaca terpisah.
+
+**E. Mengapa tidak langsung memilih lag terbesar?**
+
+Menambah lag menambah koefisien. Untuk tiga variabel, p=1 memerlukan 3+9(1)=12 koefisien mean, sedangkan p=2 memerlukan 3+9(2)=21. Jadi, tambahan satu lag memerlukan sembilan koefisien baru. Kandidat lebih kompleks dapat mengikuti pola sampel tanpa memperbaiki ramalan di luar sampel.
+
+BIC pada tabel diagnostik berasal dari `fit(p)` dengan panjang sampel efektif yang berbeda. Pemilihan lag formal sebaiknya merujuk `select_order` pada sampel pembanding seragam, lalu ditimbang bersama diagnostik. Tidak tepat memilih p-value whiteness terbesar sebagai satu-satunya kriteria. Pengujian banyak kandidat juga membuat keputusan sensitif terhadap pencarian spesifikasi.
+
+**F. Hubungan dengan video dan jawaban akhir**
+
+Video VAR menambahkan galat pada persamaan karena hubungan lag tidak menjelaskan seluruh variasi. Latihan ini mengembangkan gagasan tersebut dengan memeriksa apakah galat masih berpola. **Ada alasan mempertimbangkan peningkatan dari p=1**, dan p=2 merupakan kandidat sederhana yang patut dievaluasi lebih lanjut. Namun, penolakan normalitas saja tidak mewajibkan penambahan lag. Sebelum membuat inferensi ekonomi yang kuat, tinjau spesifikasi dan nilai kembali akurasi ramalannya.
+
+### LATIHAN 3 — Tambah variabel
+Tambahkan inflasi (`infl`) dan suku bunga (`tbilrate`, didifferensiasi) ke VAR. Bagaimana respons pertumbuhan PDB terhadap guncangan
+suku bunga? Bandingkan jumlah parameter dan BIC dengan VAR 3 variabel.
+
+#### Jawaban Latihan 3 — Tujuan, rumus, dan tahapan
+
+**A. Tujuan dan perubahan data**
+
+Latihan memperluas sistem dari PDB–konsumsi–investasi menjadi lima variabel dengan menambah inflasi dan perubahan suku bunga. Tujuannya mempelajari respons PDB terhadap shock perubahan suku bunga serta konsekuensi bertambahnya parameter. Inflasi tidak didifferensiasi dalam kode; suku bunga didifferensiasi sesuai instruksi soal.
+
+**B. Rumus dan satuan**
+
+$$
+\Delta r_t=r_t-r_{t-1},
+\qquad
+\mathbf y_t=[g_{PDB,t},g_{konsumsi,t},g_{investasi,t},\pi_t,\Delta r_t]^\top.
+$$
+
+Jika tingkat bunga r tercatat dalam persen, selisihnya dalam poin persentase. Sebagai ilustrasi, perubahan dari 4% menjadi 5% adalah +1 poin persentase, bukan pertumbuhan bunga 1%.
+
+$$
+k_{mean}=K+K^2p,\qquad k_{cov}=\frac{K(K+1)}2,
+\qquad\Theta_h=\Psi_hP,\quad\Sigma=PP^\top.
+$$
+
+K adalah banyak variabel, p banyak lag, P faktor Cholesky, dan elemen respons yang dicari adalah $(\Theta_h)_{PDB,\Delta r}$. Simbol P di sini bukan kovarians state Kalman; perannya khusus pada model VAR.
+
+**C. Tahapan pengerjaan**
+
+1. **Gabungkan data berdasarkan indeks waktu.** `join` menyelaraskan tiga pertumbuhan dengan `infl` dan `tbilrate` dari dataset yang sama.
+2. **Ganti level bunga dengan perubahannya.** `.diff()` menghitung selisih satu kuartal. Karena dilakukan setelah penyelarasan data pertumbuhan, satu baris awal tambahan menjadi kosong.
+3. **Buang baris tidak lengkap.** `dropna()` memastikan semua lima variabel memiliki waktu observasi yang sama. Model tiga variabel pembanding diestimasi pada tanggal yang sama dengan data lima variabel.
+4. **Periksa ADF kelima deret.** Langkah ini memeriksa kelayakan spesifikasi, bukan mengasumsikan seluruh kolom otomatis stasioner.
+5. **Pilih p lima variabel melalui BIC.** Kode membandingkan kandidat hingga delapan lag dan membatasi minimal satu. Pilihan aktual p=1.
+6. **Estimasi dan cek stabilitas.** Catat koefisien mean serta BIC tanpa menyimpulkan bahwa BIC lintas target berbeda langsung dapat dibandingkan.
+7. **Tetapkan urutan identifikasi.** Urutannya PDB → konsumsi → investasi → inflasi → perubahan suku bunga. Bunga terakhir membuat dampak shocknya terhadap PDB pada horizon nol dibatasi nol.
+8. **Baca respons horizon berikutnya.** Gunakan hasil `orth_irfs[:,0,4]` dan grafik yang memilih sumber `suku_bunga` serta respons `PDB`. Angka kolom sumber itu mengacu perubahan bunga karena kolom sudah diganti.
+
+<details class="python-code">
+<summary>Kode Python · sel 14</summary>
+
+```python
+data5 = data.join(mac[['infl', 'tbilrate']].rename(columns={'infl': 'inflasi', 'tbilrate': 'suku_bunga'}))
+data5['suku_bunga'] = data5['suku_bunga'].diff()
+data5 = data5.dropna()
+print('ADF lima variabel:', {k: round(adfuller(data5[k])[1], 4) for k in data5})
+p5 = max(1, int(VAR(data5).select_order(8).selected_orders['bic']))
+fit5 = VAR(data5).fit(p5)
+fit3 = VAR(data5[list(data.columns)]).fit(p)
+print(pd.DataFrame([
+    {'model': 'VAR 3 variabel', 'K': 3, 'p': p, 'koefisien mean': 3+9*p, 'BIC': fit3.bic},
+    {'model': 'VAR 5 variabel', 'K': 5, 'p': p5, 'koefisien mean': 5+25*p5, 'BIC': fit5.bic}]))
+print('BIC lintas himpunan respons berbeda tidak dapat dipakai untuk memilih model terbaik secara langsung.')
+print('Stabil VAR 5:', fit5.is_stable())
+ir5 = fit5.irf(12)
+print('Respons PDB terhadap shock 1 SD perubahan suku bunga:', ir5.orth_irfs[:, 0, 4].round(4))
+ir5.plot(impulse='suku_bunga', response='PDB', orth=True)
+plt.show()
+print('Suku bunga diletakkan terakhir: dampak sezaman pada PDB nol karena asumsi Cholesky. '
+      'Respons berikutnya bersatuan poin persentase pertumbuhan PDB terhadap shock perubahan suku bunga, bukan shock level suku bunga.')
+```
+
+</details>
+
+
+```text
+ADF lima variabel: {'PDB': 0.0, 'konsumsi': 0.0, 'investasi': 0.0, 'inflasi': 0.0286, 'suku_bunga': 0.0}
+            model  K  p  koefisien mean       BIC
+0  VAR 3 variabel  3  1              12 -0.121392
+1  VAR 5 variabel  5  1              30  1.322214
+BIC lintas himpunan respons berbeda tidak dapat dipakai untuk memilih model terbaik secara langsung.
+Stabil VAR 5: True
+Respons PDB terhadap shock 1 SD perubahan suku bunga: [ 0.      0.0972 -0.0555 -0.0141 -0.0095 -0.0054 -0.0031 -0.0019 -0.0011
+ -0.0007 -0.0004 -0.0003 -0.0002]
+Suku bunga diletakkan terakhir: dampak sezaman pada PDB nol karena asumsi Cholesky. Respons berikutnya bersatuan poin persentase pertumbuhan PDB terhadap shock perubahan suku bunga, bukan shock level suku bunga.
+```
+
+
+![Visualisasi 5 — Pertemuan 12 — Vector Autoregression](assets/praktikum-var-05.png){.analysis-figure}
+
+
+#### Jawaban Latihan 3 — Pembahasan, perhitungan, dan kesimpulan
+
+**D. Pembahasan data dan kecocokan model**
+
+ADF pertumbuhan PDB, konsumsi, investasi, dan perubahan suku bunga memiliki p-value sangat kecil. Inflasi mempunyai p-value sekitar 0,0286, di bawah 0,05. Hasil mendukung penolakan akar unit pada spesifikasi uji yang digunakan; ia tidak menjamin tidak ada perubahan struktural. Model lima variabel stabil, tetapi stabilitas bukan bukti identifikasi kausal.
+
+**E. Perhitungan jumlah parameter dan pembacaan BIC**
+
+$$
+\begin{aligned}
+k_{mean,3}&=3+3^2(1)=3+9=12,\\
+k_{mean,5}&=5+5^2(1)=5+25=30,\\
+\Delta k&=30-12=18,\\
+\text{kenaikan}&=\frac{18}{12}\times100\%=150\%.
+\end{aligned}
+$$
+
+Jadi, jumlah koefisien mean menjadi 2,5 kali semula. Kovarians unik juga bertambah dari 3(4)/2=6 menjadi 5(6)/2=15. Dua variabel tambahan muncul sebagai target dan sebagai prediktor pada setiap persamaan, sehingga penambahan koefisien tidak hanya dua.
+
+BIC yang tercetak sekitar −0,121392 untuk model tiga variabel dan 1,322214 untuk lima variabel. **Tidak boleh langsung menyimpulkan model tiga variabel lebih baik hanya karena BIC lebih kecil**, sebab kedua sistem memodelkan himpunan respons dan skala determinan kovarians berbeda. Angka ditampilkan untuk memenuhi perbandingan soal, dengan keterbatasan tersebut. Perbandingan ramalan target PDB yang sama akan lebih informatif untuk tujuan prediksi.
+
+**F. Respons PDB, hubungan video, dan kesimpulan**
+
+| Horizon kuartal | Respons PDB | Penjelasan |
+|---|---:|---|
+| 0 | 0 | Dibatasi oleh urutan Cholesky |
+| 1 | +0,0972 | Respons titik awal positif |
+| 2 | −0,0555 | Berbalik negatif |
+| 3 | −0,0141 | Besar respons mengecil |
+
+Respons bersatuan poin persentase pertumbuhan PDB untuk shock satu simpangan baku perubahan suku bunga. Besar dan arah respons titik perlu dibaca bersama interval pada grafik. Jangan menafsirkannya sebagai dampak pasti menaikkan tingkat bunga satu poin persentase: besaran shock dan identifikasi berbeda.
+
+Video VAR menjelaskan bahwa bentuk vektor dapat diperluas dari dua ke beberapa variabel. Praktikum menunjukkan konsekuensi nyata perluasan itu: lebih banyak interaksi dan parameter, disertai asumsi identifikasi yang lebih banyak. Pola positif lalu negatif di sini merupakan hasil spesifikasi yang diuji, bukan kesimpulan kebijakan moneter yang sudah teridentifikasi secara kausal.
+
+***
+## 10. Ringkasan Pertemuan 12
+
+- ▸ VAR memodelkan beberapa deret stasioner bersama: setiap variabel bergantung pada lag semua variabel; parameter tumbuh K²p.
+- ▸ Orde dipilih dengan AIC/BIC/HQIC; VAR stabil bila nilai eigen matriks pendamping < 1.
+- ▸ Granger = kausalitas prediktif; IRF = respons terhadap guncangan; FEVD = sumber ketidakpastian ramalan.
+- ▸ IRF ortogonal dan FEVD bergantung pada urutan Cholesky — asumsi yang wajib dijustifikasi.
+- ▸ VAR dapat diestimasi dari nol dengan OLS bertumpuk; keunggulan ramalannya atas model univariat tidak dijamin.
+
+### Tugas mandiri (PT & BM) — **Tugas 3 dimulai (P12–P15)**
+**Tugas 3 (40%): Proyek Studi Kasus Model Runtun Waktu Lanjutan** — pilih GARCH, VAR, atau State-Space/Kalman Filter sesuai
+karakter dataset (persetujuan dosen). Luaran: makalah PDF + kode di GitHub.
+
+**Pertemuan berikutnya:** `P13_State_Space_Kalman_Filter.ipynb`
+
+***
+## Logbook Praktikum — Pertemuan 12
+
+Salin sel di bawah, isi, lalu unggah bersama notebook ke LMS/Virtual Lab (aktivitas PT & BM sesuai RPS).
+
+<details class="python-code">
+<summary>Kode Python · sel 15</summary>
+
+```python
+logbook = {
+    'Nama / NIM': 'Carol Dupino Pereira / 52250051',
+    'Pertemuan': 12,
+    'Tanggal praktikum': '2026-12-14',
+    'Tiga temuan terpenting (dengan angka)': ['Pada sampel penuh, AIC/BIC/HQIC/FPE memilih VAR(1); modulus eigenvalue maksimum sekitar 0,459 < 1 sehingga model stabil.', 'Diagnostik sampel penuh: p-value whiteness VAR(1) = 0,0429 dan VAR(2) = 0,0579; normalitas VAR(1) ditolak dengan p sekitar 0,000069.', 'Holdout 12 kuartal: MAE PDB VAR = 0,800 versus AR = 0,805. Penambahan inflasi dan perubahan suku bunga pada p=1 meningkatkan koefisien mean dari 12 menjadi 30.'],
+    'Galat yang ditemui & cara mengatasi': 'Residu VAR(1) masih berautokorelasi menurut uji whiteness pada taraf 5%. Kandidat lag 1–8 diperiksa; VAR(2) tidak ditolak pada uji tersebut, tetapi pemilihan akhir perlu menimbang BIC, stabilitas, dan evaluasi ramalan. Normalitas juga ditolak; periksa pencilan/perubahan rezim sebelum inferensi kuat. BIC sistem 3 dan 5 variabel tidak dipakai langsung untuk menentukan pemenang karena himpunan respons berbeda.',
+    'Latihan yang diselesaikan': 'Latihan 1: VAR tiga variabel, ADF, pemilihan lag pada data latih, stabilitas, Granger, IRF/FEVD, dan perbandingan holdout dengan AR. Latihan 2: diagnostik whiteness, normalitas, serta kandidat lag. Latihan 3: penambahan inflasi dan perubahan suku bunga, parameter, BIC, serta respons PDB. Jawaban dilengkapi rumus, tahapan, perhitungan, dan kaitan transkrip video VAR.',
+    'Pertanyaan untuk pertemuan berikutnya': 'Bagaimana menentukan lag akhir ketika BIC memilih VAR(1) tetapi whiteness menolaknya, dan bagaimana mengidentifikasi shock suku bunga tanpa hanya mengandalkan urutan Cholesky?',
+}
+
+for k, v in logbook.items():
+    if isinstance(v, list):
+        print(f"{k}:")
+        for nomor, temuan in enumerate(v, start=1):
+            print(f"  {nomor}. {temuan}")
+    else:
+        print(f"{k}: {v}")
+    print()
+```
+
+</details>
+
+
+```text
+Nama / NIM: Carol Dupino Pereira / 52250051
+
+Pertemuan: 12
+
+Tanggal praktikum: 2026-12-14
+
+Tiga temuan terpenting (dengan angka):
+  1. Pada sampel penuh, AIC/BIC/HQIC/FPE memilih VAR(1); modulus eigenvalue maksimum sekitar 0,459 < 1 sehingga model stabil.
+  2. Diagnostik sampel penuh: p-value whiteness VAR(1) = 0,0429 dan VAR(2) = 0,0579; normalitas VAR(1) ditolak dengan p sekitar 0,000069.
+  3. Holdout 12 kuartal: MAE PDB VAR = 0,800 versus AR = 0,805. Penambahan inflasi dan perubahan suku bunga pada p=1 meningkatkan koefisien mean dari 12 menjadi 30.
+
+Galat yang ditemui & cara mengatasi: Residu VAR(1) masih berautokorelasi menurut uji whiteness pada taraf 5%. Kandidat lag 1–8 diperiksa; VAR(2) tidak ditolak pada uji tersebut, tetapi pemilihan akhir perlu menimbang BIC, stabilitas, dan evaluasi ramalan. Normalitas juga ditolak; periksa pencilan/perubahan rezim sebelum inferensi kuat. BIC sistem 3 dan 5 variabel tidak dipakai langsung untuk menentukan pemenang karena himpunan respons berbeda.
+
+Latihan yang diselesaikan: Latihan 1: VAR tiga variabel, ADF, pemilihan lag pada data latih, stabilitas, Granger, IRF/FEVD, dan perbandingan holdout dengan AR. Latihan 2: diagnostik whiteness, normalitas, serta kandidat lag. Latihan 3: penambahan inflasi dan perubahan suku bunga, parameter, BIC, serta respons PDB. Jawaban dilengkapi rumus, tahapan, perhitungan, dan kaitan transkrip video VAR.
+
+Pertanyaan untuk pertemuan berikutnya: Bagaimana menentukan lag akhir ketika BIC memilih VAR(1) tetapi whiteness menolaknya, dan bagaimana mengidentifikasi shock suku bunga tanpa hanya mengandalkan urutan Cholesky?
+```
+

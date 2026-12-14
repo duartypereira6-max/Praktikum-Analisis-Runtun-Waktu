@@ -1,0 +1,62 @@
+---
+title: "Praktikum Analisis Runtun Waktu"
+subtitle: "Vector Autoregression · State-Space · Kalman Filter"
+author:
+  - name: Carol Dupino Pereira
+    affiliation: NIM 52250051
+date: 2026-12-14
+date-format: D MMMM YYYY
+toc: false
+---
+
+::: {.intro}
+Laporan praktikum pertemuan 12 dan 13 untuk mata kuliah **Analisis Runtun Waktu (SDT-3329)**. Setiap laporan mencakup materi dosen, kode dan hasil analisis, jawaban latihan dengan rumus serta tahapan, pembahasan berdasarkan transkrip video, dan logbook.
+:::
+
+## Pilih laporan
+
+::: {.grid}
+::: {.g-col-12 .g-col-md-6}
+::: {.report-card}
+### Pertemuan 12 · VAR
+
+Hubungan pertumbuhan PDB, konsumsi, dan investasi: stasioneritas, pemilihan lag, Granger, IRF, FEVD, evaluasi ramalan, diagnostik residu, dan perluasan model.
+
+[Baca laporan VAR](praktikum-var.qmd){.btn .btn-primary}
+
+[Unduh notebook P12](notebooks/P12_Vector_Autoregression.ipynb)
+:::
+:::
+
+::: {.g-col-12 .g-col-md-6}
+::: {.report-card}
+### Pertemuan 13 · Kalman
+
+State tersembunyi, filtering dan smoothing, data hilang, ramalan debit Nil, kesetaraan SES–Kalman, serta local linear trend pada log Airline.
+
+[Baca laporan Kalman](praktikum-kalman.qmd){.btn .btn-primary}
+
+[Unduh notebook P13](notebooks/P13_State_Space_Kalman_Filter.ipynb)
+:::
+:::
+:::
+
+## Identitas praktikan
+
+| Keterangan | Isi |
+|---|---|
+| Nama | Carol Dupino Pereira |
+| NIM | 52250051 |
+| Mata kuliah | Analisis Runtun Waktu |
+| Pertemuan | 12 dan 13 |
+| Tanggal pada logbook | 14 Desember 2026 |
+
+## Bahan pembelajaran
+
+Penjelasan jawaban mengacu pada transkrip **Vector Auto Regression | Time Series Talk**, **Visually Explained: Kalman Filters**, dan **Why Kalman Filters Work So Well** yang disertakan bersama praktikum. Hubungan dengan konsep video dan batas interpretasi hasil dijelaskan pada tiap jawaban latihan.
+
+Ketiga tautan video dari dosen: [video 1](https://youtu.be/IFeCIbljreY), [video 2](https://youtu.be/UQQHSbeIaB0), dan [video 3](https://youtu.be/zFmO_b05jU4). Pemetaan judul ke urutan tautan belum diverifikasi; pembahasan mengacu pada judul transkrip lokal.
+
+## Membaca hasil
+
+Rumus, tabel, dan grafik disajikan bersama interpretasi. Panel **Kode Python** dapat dibuka untuk melihat implementasi. Hasil berasal dari output notebook yang telah tersimpan; merender situs tidak menjalankan ulang perhitungan Python. Notebook unduhan disertakan untuk reproduksi analisis.

@@ -1,0 +1,953 @@
+---
+title: Pertemuan 13 — State-Space dan Kalman Filter
+subtitle: Praktikum Analisis Runtun Waktu · SDT-3329
+author:
+- name: Carol Dupino Pereira
+  affiliation: NIM 52250051
+date: '2026-12-14'
+date-format: D MMMM YYYY
+description: Materi praktikum, kode, hasil analisis, pembahasan latihan, dan logbook.
+---
+
+
+::: {.callout-note collapse="true"}
+## Tentang laporan
+
+Laporan ini menampilkan materi dan hasil yang tersimpan pada notebook, termasuk grafik, jawaban latihan, dan logbook. Materi dosen tetap dipertahankan; penjelasan tambahan ditempatkan pada jawaban latihan. Kode Python dapat dibuka pada setiap panel dan tidak dihitung ulang ketika laporan dirender. Untuk menjalankan ulang analisis, unduh notebook di bawah.
+:::
+
+
+[Unduh notebook Python](notebooks/P13_State_Space_Kalman_Filter.ipynb){.btn .btn-outline-primary}
+
+
+
+**Program Studi Sains Data · Fakultas Digital, Desain dan Bisnis · Institut Teknologi Sains Bandung**
+Semester 6 · 3 SKS (T: 2, P: 1) · Mata kuliah syarat: Statistika Komputasi, Pemrograman Statistika, Aljabar Linear ·
+Dosen pengampu: Bakti Siregar, S.Si., M.Sc
+
+***
+### Keselarasan dengan RPS (OBE)
+
+| Komponen | Isi |
+|---|---|
+| **Kemampuan akhir (Sub-CPMK)** | Mahasiswa mampu memahami konsep dasar model State-Space dan Kalman Filter dalam analisis runtun waktu. |
+| **CPL / CPMK** | CPL-1 · CPMK-5 |
+| **Indikator** | Mampu menjelaskan prinsip dasar model State-Space dan peran Kalman Filter dalam estimasi parameter tersembunyi. |
+| **Kriteria penilaian** | Ketepatan penjelasan konsep State-Space dan Kalman Filter. |
+| **Materi pembelajaran** | Representasi state-space, hidden states, Kalman Filter (estimasi dan prediksi), aplikasi dalam runtun waktu. |
+| **Konsep pemrograman** | Algoritma rekursif *online* O(n): Kalman filter dari nol, penanganan data hilang, pembaruan bertahap dengan generator (bagian 🧠) |
+| **Bobot penilaian minggu ini** | 3% |
+| **Alokasi waktu** | TM 2 × 50′ · Praktikum 1 × 170′ · PT 2 × 60′ · BM 2 × 60′ |
+| **Keterkaitan tugas (RTM)** | Tugas 3 (opsi State-Space/Kalman) |
+| **Pustaka** | Shumway & Stoffer (2017) Bab 6; Durbin & Koopman (2012) Bab 2 |
+
+**Dataset:** Debit Sungai Nil 1871–1970 (contoh klasik Durbin & Koopman) · sensor posisi simulasi · Airline Passengers
+**Pustaka Python:** pandas · NumPy · Matplotlib · seaborn · statsmodels · SciPy
+
+### Peta notebook
+
+| Bagian | Isi | Indikator RPS |
+|---|---|---|
+| 1 | Representasi state-space: persamaan observasi dan transisi; *hidden states* | **Prinsip dasar model state-space** |
+| 2 | Model *local level* dan simulasinya | Konsep hidden states |
+| 3 | Kalman filter **dari nol**: prediksi → pembaruan, Kalman gain, likelihood | **Peran Kalman filter: estimasi & prediksi** |
+| 4 | Estimasi varians dengan MLE; perbandingan dengan statsmodels (Sungai Nil) | Estimasi parameter tersembunyi |
+| 5 | Filtering vs smoothing; data hilang | Aplikasi dalam runtun waktu |
+| 6 | Aplikasi sensor: melacak posisi & kecepatan dari pengukuran berderau | Aplikasi dalam runtun waktu |
+| 7 | ARIMA sebagai model state-space | Keterkaitan dengan model klasik |
+| 8 | 🧠 Konsep pemrograman: algoritma rekursif *online*, kelas ber-state, generator *streaming* | — |
+| 9 | Latihan (Tugas 3), ringkasan, logbook | — |
+
+### Cara menggunakan notebook ini
+
+- Jalankan sel berurutan (Google Colab atau Jupyter lokal). Di Colab, `statsmodels` sudah tersedia; `arch` (P11) dipasang dengan `pip install arch`.
+- Sel **LATIHAN** berisi `TODO`; lengkapi selama praktikum. Bagian 🧠 **Konsep Pemrograman** menjelaskan prinsip di balik kode,
+  bukan sekadar cara memanggil pustaka.
+- Penilaian memakai rubrik RPS — *Kualitas Implementasi (Kode & Model)* dan *Interpretasi & Visualisasi Hasil* — serta
+  Rubrik PRAKTIKUM (eksekusi 40%, pembersihan data 35%, penanganan error & modularitas 25%).
+- Unggah notebook dan logbook ke LMS/Virtual Lab setelah praktikum.
+
+***
+## 0. Persiapan
+
+<details class="python-code">
+<summary>Kode Python · sel 1</summary>
+
+```python
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+import warnings
+
+warnings.filterwarnings('ignore')
+sns.set_theme(style='whitegrid', palette='deep')
+plt.rcParams.update({'figure.dpi': 110, 'font.size': 9, 'figure.figsize': (10, 3.4)})
+pd.set_option('display.width', 140)
+RANDOM_STATE = 42
+import time
+import statsmodels.api as sm
+from statsmodels.tsa.statespace.sarimax import SARIMAX
+from scipy.optimize import minimize
+nil = sm.datasets.nile.load_pandas().data
+nil = pd.Series(nil.volume.values.astype(float), index=pd.date_range('1871', periods=len(nil), freq='YS'), name='debit')
+air = pd.read_csv('https://raw.githubusercontent.com/jbrownlee/Datasets/master/airline-passengers.csv', parse_dates=['Month'], index_col='Month')['Passengers'].asfreq('MS')
+```
+
+</details>
+
+
+***
+## 1. Representasi State-Space
+
+Banyak sistem memiliki **keadaan tersembunyi** (*hidden state*) $\alpha_t$ yang tidak teramati langsung — level sebenarnya dari
+debit sungai, posisi sebenarnya dari kendaraan — dan **pengamatan** $y_t$ yang berderau.
+
+$$\underbrace{y_t = Z\,\alpha_t + \varepsilon_t}_{\text{persamaan observasi}}, \quad \varepsilon_t \sim N(0, H) \qquad\qquad \underbrace{\alpha_{t} = T\,\alpha_{t-1} + R\,\eta_t}_{\text{persamaan transisi}}, \quad \eta_t \sim N(0, Q)$$
+
+| Model | State $\alpha_t$ | $T$ | $Z$ |
+|---|---|---|---|
+| Local level (*random walk + derau*) | level $\mu_t$ | 1 | 1 |
+| Local linear trend | (level, kemiringan) | $\begin{bmatrix}1&1\\0&1\end{bmatrix}$ | [1, 0] |
+| AR(2) | $(y_t, y_{t-1})$ | $\begin{bmatrix}\phi_1&\phi_2\\1&0\end{bmatrix}$ | [1, 0] |
+| Holt-Winters / ETS (P5), ARIMA (P7) | level, tren, musiman / lag | — | — |
+
+Satu kerangka menyatukan hampir semua model yang sudah dipelajari; **Kalman filter** adalah algoritma universal untuk mengestimasi
+state, menghitung likelihood, meramal, dan menangani data hilang.
+
+***
+## 2. Model Local Level
+
+$y_t = \mu_t + \varepsilon_t$, $\mu_t = \mu_{t-1} + \eta_t$. Rasio sinyal–derau $q = \sigma^2_\eta / \sigma^2_\varepsilon$ menentukan perilaku:
+q kecil → level hampir konstan (pengamatan sebagian besar derau); q besar → level bergerak cepat.
+
+<details class="python-code">
+<summary>Kode Python · sel 2</summary>
+
+```python
+def simulasi_local_level(n, s2_eps, s2_eta, mu0=0.0, seed=0):
+    g = np.random.default_rng(seed)
+    mu = mu0 + np.cumsum(g.normal(0, np.sqrt(s2_eta), n))
+    return mu, mu + g.normal(0, np.sqrt(s2_eps), n)
+
+fig, axs = plt.subplots(1, 3, figsize=(13, 3))
+for a, q in zip(axs, [0.01, 0.1, 1.0]):
+    mu, y = simulasi_local_level(150, 1.0, q, seed=3)
+    a.plot(y, '.', ms=3, color='#a0aec0', label='pengamatan y'); a.plot(mu, color='#c53030', lw=1.6, label='state tersembunyi μ')
+    a.set_title(f'q = σ²η/σ²ε = {q}'); a.legend(fontsize=7)
+plt.tight_layout(); plt.show()
+```
+
+</details>
+
+
+![Visualisasi 1 — Pertemuan 13 — State-Space dan Kalman Filter](assets/praktikum-kalman-01.png){.analysis-figure}
+
+
+***
+## 3. Kalman Filter dari Nol
+
+Untuk setiap t, dengan $a_t$ = estimasi state dan $P_t$ = variansnya:
+
+| Langkah | Persamaan (local level) | Arti |
+|---|---|---|
+| **Prediksi** | $a_{t|t-1} = a_{t-1|t-1}$; $P_{t|t-1} = P_{t-1|t-1} + \sigma^2_\eta$ | Proyeksikan state; ketidakpastian bertambah |
+| Galat prediksi | $v_t = y_t - a_{t|t-1}$; $F_t = P_{t|t-1} + \sigma^2_\varepsilon$ | Seberapa mengejutkan pengamatan baru |
+| **Kalman gain** | $K_t = P_{t|t-1} / F_t$ | Seberapa besar mempercayai pengamatan (0 = abaikan, 1 = percaya penuh) |
+| **Pembaruan** | $a_{t|t} = a_{t|t-1} + K_t v_t$; $P_{t|t} = (1-K_t) P_{t|t-1}$ | Koreksi state; ketidakpastian berkurang |
+
+Log-likelihood dihitung dari galat prediksi: $\ell = -\frac12\sum_t \left[\ln 2\pi + \ln F_t + v_t^2/F_t\right]$ — dasar MLE untuk
+semua model state-space (termasuk ARIMA di statsmodels).
+
+<details class="python-code">
+<summary>Kode Python · sel 3</summary>
+
+```python
+def kalman_local_level(y, s2_eps, s2_eta, a0=None, P0=1e7):
+    """Kalman filter local level dari nol. Nilai NaN pada y = data hilang (pembaruan dilewati).
+    Mengembalikan dict berisi state terfilter, prediksi, varians, gain, dan log-likelihood."""
+    y = np.asarray(y, float); n = len(y)
+    a_pred, P_pred, a_filt, P_filt, K, v, F = (np.zeros(n) for _ in range(7))
+    a, P = (y[~np.isnan(y)][0] if a0 is None else a0), P0          # inisialisasi difus: P0 sangat besar
+    ll = 0.0
+    for t in range(n):
+        a_pred[t], P_pred[t] = a, P + s2_eta                         # PREDIKSI
+        if np.isnan(y[t]):                                            # data hilang: tidak ada pembaruan
+            a, P = a_pred[t], P_pred[t]; K[t], v[t], F[t] = 0, np.nan, np.nan
+        else:
+            v[t] = y[t] - a_pred[t]; F[t] = P_pred[t] + s2_eps        # galat prediksi
+            K[t] = P_pred[t] / F[t]                                   # KALMAN GAIN
+            a = a_pred[t] + K[t] * v[t]; P = (1 - K[t]) * P_pred[t]   # PEMBARUAN
+            if t > 0:                                                 # observasi pertama: inisialisasi difus, tidak dihitung
+                ll += -0.5 * (np.log(2 * np.pi) + np.log(F[t]) + v[t] ** 2 / F[t])
+        a_filt[t], P_filt[t] = a, P
+    return dict(a_pred=a_pred, P_pred=P_pred, a_filt=a_filt, P_filt=P_filt, K=K, v=v, F=F, loglik=ll)
+
+mu, y = simulasi_local_level(200, s2_eps=1.0, s2_eta=0.1, seed=5)
+kf = kalman_local_level(y, 1.0, 0.1)
+ma5 = pd.Series(y).rolling(5).mean()
+fig, ax = plt.subplots(figsize=(10, 3.2))
+ax.plot(y, '.', ms=3, color='#a0aec0', label='pengamatan'); ax.plot(mu, 'k', lw=1.2, label='state sebenarnya')
+ax.plot(kf['a_filt'], color='#c53030', lw=1.4, label='Kalman (terfilter)'); ax.plot(ma5, color='#2b6cb0', lw=1, ls='--', label='MA-5')
+ax.legend(fontsize=7, ncol=4); ax.set_title('Kalman filter memulihkan state tersembunyi'); plt.tight_layout(); plt.show()
+rm = lambda e: np.sqrt(np.nanmean(e ** 2))
+print(f'RMSE terhadap state sebenarnya — pengamatan mentah: {rm(y - mu):.3f} | MA-5: {rm(ma5.values - mu):.3f} | Kalman: {rm(kf["a_filt"] - mu):.3f}')
+q = 0.1; P_star = (q + np.sqrt(q ** 2 + 4 * q)) / 2          # varians prediksi steady-state (σ²ε = 1) dari persamaan Riccati
+print(f'Kalman gain: awal {kf["K"][0]:.3f} -> stabil {kf["K"][-1]:.3f} (teori steady-state: P*/(P*+1) = {P_star / (P_star + 1):.3f})')
+```
+
+</details>
+
+
+![Visualisasi 2 — Pertemuan 13 — State-Space dan Kalman Filter](assets/praktikum-kalman-02.png){.analysis-figure}
+
+
+```text
+RMSE terhadap state sebenarnya — pengamatan mentah: 0.965 | MA-5: 0.539 | Kalman: 0.478
+Kalman gain: awal 1.000 -> stabil 0.270 (teori steady-state: P*/(P*+1) = 0.270)
+```
+
+
+> Kalman gain awalnya ≈ 1 (state awal tidak diketahui → percaya penuh pada data), lalu turun ke nilai stabil sekitar 0,27.
+> Pada kondisi stabil, Kalman filter local level **identik dengan SES** (P5) dengan α = K — pemulusan eksponensial ternyata adalah
+> estimator optimal untuk model local level. Kalman filter mengalahkan MA-5 karena bobotnya optimal dan tidak tertinggal.
+
+***
+## 4. Estimasi Varians dengan MLE — Sungai Nil
+
+Dalam praktik $\sigma^2_\varepsilon$ dan $\sigma^2_\eta$ tidak diketahui. Kita memaksimalkan log-likelihood dari Kalman filter
+(parameter dioptimasi dalam skala log agar selalu positif).
+
+<details class="python-code">
+<summary>Kode Python · sel 4</summary>
+
+```python
+def nll(log_s2, y):
+    return -kalman_local_level(y, np.exp(log_s2[0]), np.exp(log_s2[1]))['loglik']
+
+t0 = time.time()
+opt = minimize(nll, x0=[np.log(nil.var()), np.log(nil.var() / 10)], args=(nil.values,), method='Nelder-Mead')
+s2e, s2n = np.exp(opt.x)
+uc = sm.tsa.UnobservedComponents(nil, level='local level').fit(disp=False)
+print(f'Dari nol   : σ²ε = {s2e:,.0f}  σ²η = {s2n:,.0f}  log-lik = {-opt.fun:.2f}  ({time.time()-t0:.2f} dtk)')
+print(f'statsmodels: σ²ε = {uc.params.iloc[0]:,.0f}  σ²η = {uc.params.iloc[1]:,.0f}  log-lik = {uc.llf:.2f}')
+print(f'Durbin & Koopman (2012): σ²ε = 15.099, σ²η = 1.469 | rasio q = {s2n / s2e:.3f}')
+```
+
+</details>
+
+
+```text
+Dari nol   : σ²ε = 15,099  σ²η = 1,469  log-lik = -632.55  (0.06 dtk)
+statsmodels: σ²ε = 15,078  σ²η = 1,479  log-lik = -632.54
+Durbin & Koopman (2012): σ²ε = 15.099, σ²η = 1.469 | rasio q = 0.097
+```
+
+
+> Estimasi kita sama dengan statsmodels dan buku acuan Durbin & Koopman. q ≈ 0,1: sebagian besar variasi tahunan debit Nil adalah
+> derau; level sebenarnya bergerak lambat — tetapi cukup fleksibel untuk mengikuti penurunan sekitar 1898 tanpa variabel dummy
+> (bandingkan P10).
+
+***
+## 5. Filtering vs Smoothing; Data Hilang
+
+- **Filtering** $a_{t|t}$: estimasi state memakai data **sampai** t — untuk aplikasi waktu nyata.
+- **Smoothing** $a_{t|n}$: memakai **seluruh** data (masa lalu dan masa depan) — untuk analisis historis; lebih halus dan akurat.
+
+Data hilang ditangani secara alami: lewati langkah pembaruan; ketidakpastian membesar sampai pengamatan berikutnya.
+
+<details class="python-code">
+<summary>Kode Python · sel 5</summary>
+
+```python
+bolong = nil.copy(); bolong['1891':'1900'] = np.nan; bolong['1941':'1950'] = np.nan
+kf_n = kalman_local_level(bolong.values, s2e, s2n)
+uc_b = sm.tsa.UnobservedComponents(bolong, level='local level').fit(disp=False)
+sm_lv = uc_b.smoothed_state[0]; sm_sd = np.sqrt(uc_b.smoothed_state_cov[0, 0])
+f_sd = np.sqrt(kf_n['P_filt'])
+fig, ax = plt.subplots(figsize=(10, 3.6))
+ax.plot(nil.index, nil, '.', color='#cbd5e0', ms=4, label='debit (termasuk yang disembunyikan)')
+ax.plot(bolong.index, bolong, '.', color='#4a5568', ms=4, label='data yang dipakai')
+ax.plot(nil.index, kf_n['a_filt'], color='#2b6cb0', lw=1.2, label='terfilter')
+ax.fill_between(nil.index, kf_n['a_filt'] - 1.96 * f_sd, kf_n['a_filt'] + 1.96 * f_sd, color='#2b6cb0', alpha=.1)
+ax.plot(nil.index, sm_lv, color='#c53030', lw=1.6, label='terhaluskan (smoothed)')
+ax.fill_between(nil.index, sm_lv - 1.96 * sm_sd, sm_lv + 1.96 * sm_sd, color='#c53030', alpha=.15)
+for a_, b_ in [('1891', '1900'), ('1941', '1950')]: ax.axvspan(pd.Timestamp(a_), pd.Timestamp(b_), color='orange', alpha=.1)
+ax.legend(fontsize=7, ncol=2); ax.set_title('Data hilang (oranye): interval terfilter melebar; smoothing menjembatani dari kedua sisi')
+plt.tight_layout(); plt.show()
+i = nil.index.get_loc(pd.Timestamp('1900'))
+print(f'Tahun 1900 (hilang): sd terfilter {f_sd[i]:.0f} vs sd terhaluskan {sm_sd[i]:.0f}')
+```
+
+</details>
+
+
+![Visualisasi 3 — Pertemuan 13 — State-Space dan Kalman Filter](assets/praktikum-kalman-03.png){.analysis-figure}
+
+
+```text
+Tahun 1900 (hilang): sd terfilter 137 vs sd terhaluskan 48
+```
+
+
+***
+## 6. Aplikasi Sensor: Melacak Posisi dan Kecepatan
+
+Sebuah kendaraan bergerak dengan kecepatan yang berubah perlahan; GPS mengukur posisi dengan derau besar. State = (posisi, kecepatan),
+model *local linear trend*. Kalman filter memperkirakan **kecepatan** yang sama sekali tidak diukur — contoh klasik *hidden state*.
+
+<details class="python-code">
+<summary>Kode Python · sel 6</summary>
+
+```python
+class KalmanLinear:
+    """Kalman filter umum (matriks) untuk y_t = Z a_t + e, a_t = T a_{t-1} + η. Pembaruan satu pengamatan per panggilan."""
+    def __init__(self, T, Z, Q, H, a0, P0):
+        self.T, self.Z, self.Q, self.H = map(np.atleast_2d, (T, Z, Q, H))
+        self.a, self.P = np.asarray(a0, float), np.atleast_2d(P0).astype(float)
+
+    def langkah(self, y):
+        a_p = self.T @ self.a; P_p = self.T @ self.P @ self.T.T + self.Q          # prediksi
+        if y is None or np.isnan(y):
+            self.a, self.P = a_p, P_p; return self.a
+        S = self.Z @ P_p @ self.Z.T + self.H
+        K = P_p @ self.Z.T @ np.linalg.inv(S)                                     # gain
+        self.a = a_p + (K @ (np.atleast_1d(y) - self.Z @ a_p)).ravel()
+        self.P = (np.eye(len(self.a)) - K @ self.Z) @ P_p                          # pembaruan
+        return self.a
+
+g = np.random.default_rng(11); n = 120; dt = 1.0
+kec = 2 + np.cumsum(g.normal(0, 0.15, n)); pos = np.cumsum(kec * dt)
+gps = pos + g.normal(0, 8, n); gps[60:70] = np.nan                                 # sinyal GPS hilang 10 detik
+kf2 = KalmanLinear(T=[[1, dt], [0, 1]], Z=[[1, 0]], Q=np.diag([0.01, 0.15 ** 2]), H=[[64]], a0=[gps[0], 0], P0=np.diag([100, 10]))
+est = np.array([kf2.langkah(v).copy() for v in gps])
+fig, ax = plt.subplots(1, 2, figsize=(12, 3.2))
+ax[0].plot(gps - 2 * np.arange(n), '.', ms=3, color='#a0aec0', label='GPS'); ax[0].plot(pos - 2 * np.arange(n), 'k', label='sebenarnya')
+ax[0].plot(est[:, 0] - 2 * np.arange(n), color='#c53030', label='Kalman'); ax[0].axvspan(60, 70, color='orange', alpha=.15)
+ax[0].set_title('Posisi (dikurangi 2t agar terlihat)'); ax[0].legend(fontsize=7)
+ax[1].plot(kec, 'k', label='kecepatan sebenarnya'); ax[1].plot(est[:, 1], color='#c53030', label='estimasi Kalman (tidak pernah diukur)')
+ax[1].plot(np.r_[np.nan, np.diff(gps)], '.', ms=3, color='#a0aec0', label='selisih GPS'); ax[1].set_ylim(-20, 25); ax[1].legend(fontsize=7)
+ax[1].set_title('Kecepatan: hidden state'); plt.tight_layout(); plt.show()
+print(f'RMSE posisi — GPS {np.sqrt(np.nanmean((gps - pos) ** 2)):.2f} m | Kalman {np.sqrt(np.mean((est[:, 0] - pos) ** 2)):.2f} m')
+print(f'RMSE kecepatan — selisih GPS {np.sqrt(np.nanmean((np.diff(gps) - kec[1:]) ** 2)):.2f} | Kalman {np.sqrt(np.mean((est[20:, 1] - kec[20:]) ** 2)):.2f} m/s')
+```
+
+</details>
+
+
+![Visualisasi 4 — Pertemuan 13 — State-Space dan Kalman Filter](assets/praktikum-kalman-04.png){.analysis-figure}
+
+
+```text
+RMSE posisi — GPS 7.28 m | Kalman 3.36 m
+RMSE kecepatan — selisih GPS 9.80 | Kalman 0.38 m/s
+```
+
+
+***
+## 7. ARIMA sebagai Model State-Space
+
+`SARIMAX` di statsmodels adalah model state-space: estimasi MLE di P7 sebenarnya dihitung dengan Kalman filter. Kita dapat melihat
+matriksnya.
+
+<details class="python-code">
+<summary>Kode Python · sel 7</summary>
+
+```python
+ar2 = SARIMAX(nil, order=(2, 0, 0), trend='c').fit(disp=False)
+print('φ:', ar2.params[['ar.L1', 'ar.L2']].round(3).values)
+print('Matriks transisi T (bentuk pendamping versi statsmodels; φ di kolom pertama):'); print(ar2.model.ssm['transition'].round(3))
+print('Vektor desain Z:', ar2.model.ssm['design'].ravel())
+air_m = SARIMAX(np.log(air), order=(0, 1, 1), seasonal_order=(0, 1, 1, 12)).fit(disp=False)
+print(f'\nModel airline P7 memiliki state berdimensi {air_m.model.k_states} — differencing musiman & MA menjadi bagian state')
+```
+
+</details>
+
+
+```text
+φ: [0.406 0.194]
+Matriks transisi T (bentuk pendamping versi statsmodels; φ di kolom pertama):
+[[0.406 1.   ]
+ [0.194 0.   ]]
+Vektor desain Z: [1. 0.]
+
+Model airline P7 memiliki state berdimensi 27 — differencing musiman & MA menjadi bagian state
+```
+
+
+***
+## 8. 🧠 Konsep Pemrograman — Algoritma Rekursif *Online*
+
+| Konsep | Di notebook ini |
+|---|---|
+| **Algoritma online** | Kalman filter memproses satu pengamatan, memperbarui state, lalu "melupakan" data lama: memori O(1), waktu O(n) |
+| **Kelas ber-state** | `KalmanLinear.langkah(y)` menyimpan `a` dan `P` di objek — cocok untuk sensor/aliran data waktu nyata |
+| **Generator streaming** | Data datang satu per satu (`yield`) dan estimasi dikeluarkan seketika |
+| **Generalisasi** | Versi skalar (`kalman_local_level`) → versi matriks (`KalmanLinear`): kode yang sama untuk model apa pun |
+| **Stabilitas numerik** | Inisialisasi difus (P₀ besar); varians dioptimasi dalam skala log; produksi memakai bentuk Joseph/akar kuadrat untuk P |
+
+<details class="python-code">
+<summary>Kode Python · sel 8</summary>
+
+```python
+def sensor_stream(nilai, jeda=0.0):
+    """Meniru sensor: menghasilkan satu pengamatan per 'detik'."""
+    for v in nilai:
+        if jeda: time.sleep(jeda)
+        yield v
+
+def filter_online(stream, kf):
+    """Pipa generator: setiap pengamatan masuk -> estimasi state keluar seketika."""
+    for y in stream:
+        yield kf.langkah(y).copy()
+
+kf_live = KalmanLinear(T=[[1, 1], [0, 1]], Z=[[1, 0]], Q=np.diag([0.01, 0.0225]), H=[[64]], a0=[gps[0], 0], P0=np.diag([100, 10]))
+for t, (y_t, est_t) in enumerate(zip(gps, filter_online(sensor_stream(gps), kf_live))):
+    if t in (0, 1, 5, 30, 65, 119):
+        print(f't={t:>3} | GPS {y_t:8.1f} | estimasi posisi {est_t[0]:8.1f}, kecepatan {est_t[1]:5.2f}')
+
+# Kompleksitas: waktu tumbuh linear terhadap n, memori konstan
+for n_ in [10_000, 100_000]:
+    yy = simulasi_local_level(n_, 1, 0.1)[1]; t0 = time.time(); kalman_local_level(yy, 1, 0.1)
+    print(f'n = {n_:>7,}: {time.time()-t0:.2f} dtk')
+```
+
+</details>
+
+
+```text
+t=  0 | GPS      6.8 | estimasi posisi      6.8, kecepatan  0.00
+t=  1 | GPS     -2.4 | estimasi posisi      2.4, kecepatan -1.00
+t=  5 | GPS     22.1 | estimasi posisi     14.1, kecepatan  2.12
+t= 30 | GPS     68.8 | estimasi posisi     66.2, kecepatan  1.94
+t= 65 | GPS      nan | estimasi posisi    116.0, kecepatan  1.26
+t=119 | GPS    237.7 | estimasi posisi    233.2, kecepatan  2.47
+```
+
+
+```text
+n =  10,000: 0.03 dtk
+```
+
+
+```text
+n = 100,000: 0.28 dtk
+```
+
+
+> Generator `sensor_stream` → `filter_online` membentuk pipa data seperti di sistem nyata (IoT, pelacakan, keuangan frekuensi
+> tinggi): tidak ada array besar yang perlu disimpan, dan estimasi tersedia segera setelah pengamatan tiba. Waktu tumbuh linear
+> terhadap n (10× data ≈ 10× waktu) — loop Python di sini dapat dipercepat dengan `numba` untuk produksi.
+
+***
+## 9. Latihan
+
+### LATIHAN 1 — Tugas 3 (opsi State-Space)
+Pilih data sensor atau deret berderau (suhu harian, kualitas udara, debit/TSS sungai, data GPS). Bangun model local level atau
+local linear trend (`UnobservedComponents`), estimasi varians, tampilkan state terfilter & terhaluskan, tangani data hilang,
+dan ramalkan ke depan dengan interval.
+
+#### Jawaban Latihan 1 — Tujuan, rumus, dan tahapan
+
+**A. Tujuan dan rancangan percobaan**
+
+Debit Nil dipilih sebagai deret nyata berderau. Yang diestimasi adalah level tersembunyi, bukan menganggap setiap naik-turun pengamatan sebagai perubahan level yang sesungguhnya. Model dilatih sampai 1960; sepuluh tahun 1961–1970 disimpan untuk mengevaluasi ramalan. Gap 1891–1900 hanya dibuat dalam data latih.
+
+**B. Rumus dan arti simbol**
+
+$$
+\begin{aligned}
+y_t&=\mu_t+\varepsilon_t,& \varepsilon_t&\sim N(0,H),\\
+\mu_t&=\mu_{t-1}+\eta_t,& \eta_t&\sim N(0,Q).
+\end{aligned}
+$$
+
+y adalah debit teramati, μ level tersembunyi, H varians noise pengukuran, dan Q varians inovasi level. Keduanya diestimasi dari data latih. Filtering memakai pengamatan sampai t; smoothing memakai seluruh data latih untuk menaksir state pada t.
+
+Untuk state terakhir $a_T$ dengan varians $P_T$:
+
+$$
+\begin{aligned}
+\widehat y_{T+h|T}&=a_T,\\
+\operatorname{Var}(y_{T+h}\mid D_T)&=P_T+hQ+H,\\
+[L_h,U_h]&=a_T\pm1{,}96\sqrt{P_T+hQ+H}.
+\end{aligned}
+$$
+
+Interval ini adalah interval prediksi pengamatan dengan parameter diperlakukan tetap, bukan sekadar interval state tersembunyi.
+
+**C. Tahapan pengerjaan**
+
+1. **Pisahkan 90 tahun latih dan 10 tahun uji.** Jangan memakai tahun uji dalam estimasi atau smoothing latih.
+2. **Buat gap pada salinan data latih.** Tahun 1891–1900 menjadi NaN. Data asli tetap tersedia untuk ilustrasi pada grafik, tetapi tidak diberikan kepada model pada tahun yang disembunyikan.
+3. **Bangun local level.** `UnobservedComponents(..., level='local level')` memilih persamaan observasi dan transisi di atas.
+4. **Estimasi H dan Q.** `.fit()` mencari parameter melalui likelihood berbasis Kalman filter. Catat parameter dan rasio Q/H, bukan hanya apakah fit berhasil.
+5. **Ambil filtered dan smoothed state.** Keduanya menjelaskan sejarah data latih dengan himpunan informasi berbeda; smoothing bukan ramalan waktu nyata.
+6. **Buat ramalan sepuluh tahun.** `get_forecast` meneruskan state terakhir dan `conf_int` memberikan interval prediksi. Local level tanpa tren menghasilkan mean masa depan datar.
+7. **Hitung galat terhadap holdout.** MAE merata-ratakan absolut galat. Cakupan menghitung proporsi aktual yang berada dalam interval.
+8. **Baca grafik secara berurutan.** Bedakan titik aktual lengkap, dua kurva state latih, garis ramalan, dan pita prediksi; garis pada rentang gap adalah estimasi, bukan pengamatan yang dipulihkan dengan pasti.
+
+<details class="python-code">
+<summary>Kode Python · sel 9</summary>
+
+```python
+# Debit Nil adalah pilihan deret berderau yang disebutkan pada soal.
+# Fit pada data latih; 10 tahun terakhir hanya untuk evaluasi ramalan.
+nil_latih, nil_uji = nil.iloc[:-10].copy(), nil.iloc[-10:]
+nil_latih.loc['1891':'1900'] = np.nan
+model_nil = sm.tsa.UnobservedComponents(nil_latih, level='local level').fit(disp=False)
+print(model_nil.summary())
+print('Rasio q:', model_nil.params['sigma2.level'] / model_nil.params['sigma2.irregular'])
+ramal_nil = model_nil.get_forecast(steps=len(nil_uji))
+ci_nil = ramal_nil.conf_int()
+print(pd.DataFrame({'aktual': nil_uji, 'ramalan': ramal_nil.predicted_mean,
+                    'bawah 95%': ci_nil.iloc[:, 0], 'atas 95%': ci_nil.iloc[:, 1]}).round(2))
+mae_nil = np.abs(nil_uji.values-ramal_nil.predicted_mean.values).mean()
+print(f'MAE holdout: {mae_nil:.2f}; cakupan interval: '
+      f'{np.mean((nil_uji.values >= ci_nil.iloc[:, 0].values) & (nil_uji.values <= ci_nil.iloc[:, 1].values)):.0%}')
+fig, ax = plt.subplots(figsize=(11, 4))
+ax.plot(nil, '.', color='gray', label='Aktual lengkap')
+ax.plot(nil_latih.index, model_nil.filtered_state[0], label='Filtered')
+ax.plot(nil_latih.index, model_nil.smoothed_state[0], label='Smoothed (data latih)')
+ax.plot(ramal_nil.predicted_mean, label='Ramalan holdout')
+ax.fill_between(nil_uji.index, ci_nil.iloc[:, 0], ci_nil.iloc[:, 1], alpha=.2, label='Interval prediksi 95%')
+ax.axvspan(pd.Timestamp('1891'), pd.Timestamp('1900'), color='orange', alpha=.15)
+ax.legend(); plt.tight_layout(); plt.show()
+print('Local level menghasilkan ramalan mean datar; interval melebar karena inovasi state terakumulasi. '
+      'Smoothing menggunakan data masa depan di dalam sampel latih, sehingga tidak digunakan sebagai ramalan holdout.')
+```
+
+</details>
+
+
+```text
+                        Unobserved Components Results                         
+==============================================================================
+Dep. Variable:                  debit   No. Observations:                   90
+Model:                    local level   Log Likelihood                -502.313
+Date:                Mon, 14 Dec 2026   AIC                           1008.626
+Time:                        08:42:15   BIC                           1013.604
+Sample:                    01-01-1871   HQIC                          1010.633
+                         - 01-01-1960                                         
+Covariance Type:                  opg                                         
+====================================================================================
+                       coef    std err          z      P>|z|      [0.025      0.975]
+------------------------------------------------------------------------------------
+sigma2.irregular  1.606e+04   2629.816      6.108      0.000    1.09e+04    2.12e+04
+sigma2.level       474.4973    333.890      1.421      0.155    -179.916    1128.910
+===================================================================================
+Ljung-Box (L1) (Q):                   0.77   Jarque-Bera (JB):                 1.87
+Prob(Q):                              0.38   Prob(JB):                         0.39
+Heteroskedasticity (H):               0.72   Skew:                            -0.09
+Prob(H) (two-sided):                  0.38   Kurtosis:                         3.69
+===================================================================================
+
+Warnings:
+[1] Covariance matrix calculated using the outer product of gradients (complex-step).
+Rasio q: 0.029542161753985167
+            aktual  ramalan  bawah 95%  atas 95%
+1961-01-01  1020.0   883.58     612.92   1154.24
+1962-01-01   906.0   883.58     609.58   1157.58
+1963-01-01   901.0   883.58     606.27   1160.89
+1964-01-01  1170.0   883.58     603.00   1164.16
+1965-01-01   912.0   883.58     599.77   1167.39
+1966-01-01   746.0   883.58     596.58   1170.58
+1967-01-01   919.0   883.58     593.42   1173.74
+1968-01-01   718.0   883.58     590.30   1176.86
+1969-01-01   714.0   883.58     587.21   1179.95
+1970-01-01   740.0   883.58     584.15   1183.01
+MAE holdout: 114.28; cakupan interval: 90%
+Local level menghasilkan ramalan mean datar; interval melebar karena inovasi state terakumulasi. Smoothing menggunakan data masa depan di dalam sampel latih, sehingga tidak digunakan sebagai ramalan holdout.
+```
+
+
+![Visualisasi 5 — Pertemuan 13 — State-Space dan Kalman Filter](assets/praktikum-kalman-05.png){.analysis-figure}
+
+
+#### Jawaban Latihan 1 — Pembahasan, perhitungan, dan kesimpulan
+
+**D. Pembahasan parameter dan state**
+
+Varians irregular sekitar 16.061 dan varians level sekitar 474,5. Perbandingannya:
+
+$$
+q=\frac{Q}{H}\approx\frac{474{,}5}{16061}\approx0{,}0295.
+$$
+
+Ini menunjukkan inovasi level per tahun relatif kecil dibanding noise pengukuran. Karena itu, garis level lebih halus daripada titik debit. Rasio ini tidak berarti hanya 2,95% data merupakan sinyal; kedua varians mempunyai peran waktu yang berbeda. Estimasi berbeda dari contoh Nil lengkap karena sampel latih dipotong dan memiliki gap.
+
+Selama gap, tidak ada pengamatan untuk membentuk inovasi, sehingga filter hanya melakukan prediksi dan ketidakpastian meningkat. Smoother kemudian memakai pengamatan setelah gap di dalam sampel latih. Perbedaan kurva tidak menunjukkan salah satu algoritma salah: informasi yang diizinkan memang berbeda.
+
+**E. Perhitungan evaluasi yang dapat diperiksa**
+
+Mean ramalan sekitar 883,58 setiap tahun. Untuk dua tahun pertama, memakai angka yang dibulatkan:
+
+$$
+\begin{aligned}
+|e_{1961}|&=|1020-883{,}58|=136{,}42,\\
+|e_{1962}|&=|906-883{,}58|=22{,}42.
+\end{aligned}
+$$
+
+MAE sepuluh tahun dihitung dari seluruh galat, bukan hanya dua contoh ini, dan menghasilkan sekitar 114,28 satuan debit. Interval melebar walaupun mean datar:
+
+$$
+\begin{aligned}
+W_{1961}&=1154{,}24-612{,}92=541{,}32,\\
+W_{1970}&=1183{,}01-584{,}15=598{,}86,\\
+\text{cakupan}&=\frac9{10}\times100\%=90\%.
+\end{aligned}
+$$
+
+Aktual 1964 sebesar 1170 sedikit melebihi batas atas 1164,16. Sembilan tahun lainnya tercakup. Cakupan 90% dari hanya sepuluh titik tidak cukup untuk menilai kalibrasi interval 95% secara umum.
+
+**F. Hubungan dengan video dan kesimpulan**
+
+*Why Kalman Filters Work So Well* menjelaskan bahwa prediksi dan sensor digabung berdasarkan ketidakpastian. Di sini model memberikan prediksi level dan debit teramati memberikan pembaruan. Local level berhasil menghasilkan estimasi pada gap dan ramalan dengan ketidakpastian eksplisit. Mean datar merupakan konsekuensi struktur tanpa tren, bukan bukti debit sungai tidak akan berubah. Hasil menunjukkan penerapan mekanisme filter; ketepatan fisik state tetap bergantung kesesuaian model.
+
+### LATIHAN 2 — SES = Kalman
+Buktikan secara numerik bahwa SES dengan α = Kalman gain stabil memberi estimasi level yang hampir identik dengan Kalman filter
+local level pada data Nil (setelah beberapa langkah awal).
+
+#### Jawaban Latihan 2 — Tujuan, rumus, dan tahapan
+
+**A. Tujuan pembuktian**
+
+Latihan memeriksa apakah SES dengan alpha sebesar gain stabil menghasilkan level yang mendekati filter local level. Data yang digunakan adalah Nil lengkap, dengan H dan Q dari estimasi bagian materi. Ini berbeda dari model bergap dan holdout pada Latihan 1.
+
+**B. Turunkan persamaan sebelum membandingkan angka**
+
+Pembaruan local level dapat disusun ulang:
+
+$$
+\begin{aligned}
+a_t&=a_{t-1}+K_t(y_t-a_{t-1})\\
+&=(1-K_t)a_{t-1}+K_ty_t.
+\end{aligned}
+$$
+
+SES memperbarui level melalui $s_t=(1-\alpha)s_{t-1}+\alpha y_t$. Jadi, bentuknya sama jika $K_t=\alpha$ dan kondisi awal konsisten. Kalman awalnya memakai gain berubah, sehingga kedekatan baru diharapkan setelah gain stabil.
+
+Definisikan q=Q/H dan $p^-_*=P^-_*/H$. Pada kondisi stabil:
+
+$$
+\begin{aligned}
+p^-_*&=\frac{p^-_*}{p^-_*+1}+q,\\
+(p^-_*)^2-qp^-_*-q&=0,\\
+p^-_*&=\frac{q+\sqrt{q^2+4q}}2,\\
+K_*&=\frac{p^-_*}{p^-_*+1}.
+\end{aligned}
+$$
+
+Akar nonnegatif dipilih karena varians tidak negatif. Ini berasal dari keseimbangan kenaikan varians saat prediksi dan penurunannya saat pembaruan.
+
+**C. Tahapan pembuktian numerik**
+
+1. **Ambil varians hasil MLE Nil lengkap.** Gunakan `s2e` sebagai H dan `s2n` sebagai Q; tidak menaksir ulang alpha SES secara terpisah.
+2. **Hitung rasio q dan gain stabil.** Terapkan rumus Riccati di atas, bukan memilih alpha sembarang atau menyamakannya langsung dengan q.
+3. **Jalankan Kalman.** Pakai deret serta H dan Q yang sama. Simpan gain dan state terfilter.
+4. **Inisialisasi SES.** Level awal diatur sama dengan observasi pertama, lalu setiap titik baru memperbarui level melalui alpha tetap.
+5. **Lewati 20 titik awal untuk perbandingan.** Masa awal ini mengurangi pengaruh gain Kalman yang belum stabil; angka 20 merupakan pilihan pemeriksaan praktikum, bukan konstanta universal.
+6. **Hitung dua ukuran perbedaan.** Maksimum absolut mendeteksi selisih paling besar, sedangkan RMSE merangkum seluruh selisih setelah masa awal.
+7. **Bandingkan kurva dan gain.** Grafik memberi gambaran kedekatan; angka galat diperlukan agar kesimpulan tidak hanya bergantung tampilan.
+
+<details class="python-code">
+<summary>Kode Python · sel 10</summary>
+
+```python
+q_nil = s2n / s2e
+pred_rel = (q_nil + np.sqrt(q_nil**2 + 4*q_nil))/2
+alpha_stabil = pred_rel/(pred_rel+1)
+kal_nil = kalman_local_level(nil.values, s2e, s2n)
+ses_nil = np.empty(len(nil)); ses_nil[0] = nil.iloc[0]
+for t in range(1, len(nil)):
+    ses_nil[t] = alpha_stabil*nil.iloc[t] + (1-alpha_stabil)*ses_nil[t-1]
+burn = 20
+selisih = ses_nil[burn:] - kal_nil['a_filt'][burn:]
+print(f'Alpha = gain steady-state = {alpha_stabil:.6f}')
+print(f'Gain terakhir Kalman = {kal_nil["K"][-1]:.6f}')
+print(f'Setelah {burn} observasi: max |SES-Kalman| = {np.max(np.abs(selisih)):.6f}; RMSE = {np.sqrt(np.mean(selisih**2)):.6f}')
+plt.figure(figsize=(10, 3))
+plt.plot(nil.index, kal_nil['a_filt'], label='Kalman')
+plt.plot(nil.index, ses_nil, '--', label='SES, alpha tetap')
+plt.legend(); plt.tight_layout(); plt.show()
+print('Rekursi keduanya sama jika K_t = alpha. Selisih awal berasal dari gain Kalman yang berubah '
+      'saat inisialisasi difus, kemudian selisih mengecil ketika gain mencapai kondisi stabil.')
+```
+
+</details>
+
+
+```text
+Alpha = gain steady-state = 0.267042
+Gain terakhir Kalman = 0.267042
+Setelah 20 observasi: max |SES-Kalman| = 0.012443; RMSE = 0.002026
+Rekursi keduanya sama jika K_t = alpha. Selisih awal berasal dari gain Kalman yang berubah saat inisialisasi difus, kemudian selisih mengecil ketika gain mencapai kondisi stabil.
+```
+
+
+![Visualisasi 6 — Pertemuan 13 — State-Space dan Kalman Filter](assets/praktikum-kalman-06.png){.analysis-figure}
+
+
+#### Jawaban Latihan 2 — Pembahasan, perhitungan, dan kesimpulan
+
+**D. Substitusi angka gain stabil**
+
+Menggunakan H≈15.099 dan Q≈1.469 yang sudah dibulatkan:
+
+$$
+\begin{aligned}
+q&\approx1469/15099\approx0{,}0973,\\
+p^-_*&\approx\frac{0{,}0973+\sqrt{0{,}0973^2+4(0{,}0973)}}2\\
+&\approx0{,}3644,\\
+K_*&\approx\frac{0{,}3644}{1{,}3644}\approx0{,}2671.
+\end{aligned}
+$$
+
+Kode menggunakan varians sebelum pembulatan dan memberikan alpha=0,267042. Jadi, pembaruan stabil memberi bobot sekitar 26,7% pada pengamatan baru dan 73,3% pada level sebelumnya.
+
+**E. Contoh satu pembaruan dan pembacaan output**
+
+Jika secara ilustratif level sebelumnya 900 dan pengamatan baru 920:
+
+$$
+\begin{aligned}
+v_t&=920-900=20,\\
+\text{koreksi}&=0{,}267042(20)=5{,}34084,\\
+s_t&=900+5{,}34084=905{,}34084.
+\end{aligned}
+$$
+
+Angka 900 dan 920 hanya contoh cara menghitung, bukan state tertentu yang diambil dari output. Level tidak meloncat penuh menjadi 920 karena pengamatan masih dianggap berderau.
+
+Output aktual memberikan gain Kalman terakhir 0,267042, sama dengan alpha stabil sampai angka tercetak. Setelah 20 pengamatan, maksimum perbedaan SES–Kalman sekitar 0,012443 dan RMSE sekitar 0,002026. Rumus pemeriksaannya:
+
+$$
+\begin{aligned}
+d_t&=s_t-a_t,\\
+d_{max}&=\max_{t\ge20}|d_t|,\\
+\operatorname{RMSE}_{beda}&=\sqrt{\frac1M\sum_{t\ge20}d_t^2}.
+\end{aligned}
+$$
+
+Indeks t pada rumus pemeriksaan mengikuti indeks array mulai nol; M adalah banyak titik yang disertakan. Ukuran ini membandingkan **dua estimasi level**, bukan mengukur galat terhadap state sungai sebenarnya yang tidak diketahui.
+
+**F. Hubungan dengan video dan kesimpulan**
+
+Video *Why Kalman Filters Work So Well* memperlihatkan gain yang berubah lalu menetap saat varians proses dan pengukuran tetap. Hasil mendukung penjelasan tersebut: SES dengan alpha yang diturunkan dari model mendekati Kalman setelah kondisi awal memudar. Kesamaan ini khusus local level dengan gain stabil. Saat ada gap, ketidakpastian bisa meningkat dan gain berikutnya berubah kembali; SES dengan alpha tetap tidak otomatis identik. Kesamaan juga tidak langsung berlaku untuk local linear trend dua state.
+
+### LATIHAN 3 — Local linear trend
+Lengkapi `kalman_local_level` menjadi versi local linear trend (state = level & kemiringan) dari nol, lalu terapkan pada log Airline
+yang telah dihilangkan musimannya (STL, P3).
+
+#### Jawaban Latihan 3 — Tujuan, rumus, dan tahapan
+
+**A. Tujuan dan batas implementasi**
+
+Latihan memperluas local level menjadi local linear trend dengan dua state: level dan kemiringan. Filtering ditulis dari nol, sedangkan variansnya diestimasi memakai `UnobservedComponents`. Dengan demikian, klaim “dari nol” berlaku pada rekursi filtering, bukan pada seluruh optimasi parameter. Data masuk adalah log Airline yang sudah dikurangi komponen musiman STL.
+
+**B. Persamaan model dan matriksnya**
+
+$$
+\begin{aligned}
+z_t&=\mu_t+\varepsilon_t,\\
+\mu_t&=\mu_{t-1}+b_{t-1}+\eta_{\mu,t},\\
+b_t&=b_{t-1}+\eta_{b,t}.
+\end{aligned}
+$$
+
+Di sini z merupakan data log tanpa musiman, μ level, dan b perubahan level log per bulan. Bentuk matriksnya:
+
+$$
+\alpha_t=\begin{bmatrix}\mu_t\\b_t\end{bmatrix},\quad
+T=\begin{bmatrix}1&1\\0&1\end{bmatrix},\quad
+Z=\begin{bmatrix}1&0\end{bmatrix},\quad
+Q=\begin{bmatrix}\sigma_\mu^2&0\\0&\sigma_b^2\end{bmatrix},\quad H=\sigma_\varepsilon^2.
+$$
+
+Satu langkah adalah satu bulan. Rumus pengolahan datanya $z_t=\ln(y_t)-\widehat s_t$, dengan $\widehat s_t$ komponen musiman STL period=12.
+
+**C. Tahapan pengolahan dan filtering**
+
+1. **Ambil log data Airline.** Transformasi ini mengurangi perbedaan skala fluktuasi ketika level jumlah penumpang membesar.
+2. **Estimasi STL bulanan.** Pisahkan musiman dari log data, kemudian kurangi musimannya. Data masuk bukan tren STL saja: remainder tetap ada pada z.
+3. **Estimasi tiga varians.** Fit local linear trend pada z untuk memperoleh H, varians inovasi level, dan varians inovasi slope.
+4. **Siapkan state awal.** Level awal memakai pengamatan pertama dan slope awal nol. Kovarians awal besar menyatakan ketidakpastian kondisi awal.
+5. **Prediksi setiap bulan.** Hitung $a^-_t=Ta_{t-1}$ dan $P^-_t=TP_{t-1}T^\top+Q$.
+6. **Hitung informasi pengamatan.** Inovasi $v_t=z_t-Za^-_t$, varians inovasi $F_t=ZP^-_tZ^\top+H$, dan gain $K_t=P^-_tZ^\top/F_t$. Karena satu pengamatan, F berupa skalar; gain mempunyai dua komponen.
+7. **Koreksi dua state.** Perbarui $a_t=a^-_t+K_tv_t$. Level dan slope dapat sama-sama berubah walaupun pengamatan hanya mengukur level.
+8. **Perbarui kovarians dengan Joseph.** Gunakan $(I-K_tZ)P^-_t(I-K_tZ)^\top+K_tHK_t^\top$, lalu simetriskan untuk mengurangi galat pembulatan numerik.
+9. **Lewati pembaruan jika pengamatan hilang.** Prediksi tetap diteruskan; fungsi juga menolak input yang seluruhnya tidak teramati.
+10. **Simpan dan verifikasi.** Bandingkan state terfilter dengan statsmodels setelah 12 bulan, periksa semua state hingga, dan periksa kovarians tidak memiliki eigenvalue negatif di luar toleransi.
+
+<details class="python-code">
+<summary>Kode Python · sel 11</summary>
+
+```python
+from statsmodels.tsa.seasonal import STL
+
+def kalman_local_linear_trend(y, s2_eps, s2_level, s2_slope, a0=None, P0=1e7):
+    y = np.asarray(y, dtype=float)
+    if not np.isfinite(y).any():
+        raise ValueError('Diperlukan minimal satu pengamatan teramati.')
+    T = np.array([[1., 1.], [0., 1.]])
+    Z = np.array([[1., 0.]])
+    Q = np.diag([s2_level, s2_slope])
+    a = np.array([y[np.isfinite(y)][0], 0.]) if a0 is None else np.asarray(a0, float)
+    P = np.eye(2)*P0
+    states, covs, gains = [], [], []
+    for obs in y:
+        a = T @ a; P = T @ P @ T.T + Q
+        K = np.zeros((2, 1))
+        if np.isfinite(obs):
+            F = float((Z @ P @ Z.T).item() + s2_eps)
+            K = P @ Z.T / F
+            a = a + K[:, 0]*(obs - (Z @ a).item())
+            # Bentuk Joseph menjaga stabilitas numerik kovarians.
+            I_KZ = np.eye(2) - K @ Z
+            P = I_KZ @ P @ I_KZ.T + s2_eps*(K @ K.T)
+        P = (P + P.T)/2
+        states.append(a.copy()); covs.append(P.copy()); gains.append(K[:, 0].copy())
+    return {'state': np.array(states), 'cov': np.array(covs), 'gain': np.array(gains)}
+
+stl_air = STL(np.log(air), period=12, robust=True).fit()
+air_sa = np.log(air) - stl_air.seasonal
+uc_trend = sm.tsa.UnobservedComponents(air_sa, level='local linear trend').fit(disp=False)
+pars = uc_trend.params
+ll_air = kalman_local_linear_trend(air_sa, pars['sigma2.irregular'], pars['sigma2.level'], pars['sigma2.trend'])
+print('Estimasi varians:', pars.to_dict())
+print('Selisih max state terhadap statsmodels setelah 12 bulan:',
+      np.max(np.abs(ll_air['state'][12:] - uc_trend.filtered_state.T[12:])))
+assert np.isfinite(ll_air['state']).all()
+assert np.linalg.eigvalsh(ll_air['cov']).min() >= -1e-8
+fig, axs = plt.subplots(2, 1, figsize=(11, 6), sharex=True)
+axs[0].plot(air_sa, '.', alpha=.4, label='Log Airline tanpa musiman')
+axs[0].plot(air.index, ll_air['state'][:, 0], label='Level dari nol')
+axs[0].plot(air.index, uc_trend.filtered_state[0], '--', label='Level statsmodels')
+axs[1].plot(air.index, ll_air['state'][:, 1], label='Kemiringan log per bulan')
+for ax in axs: ax.legend()
+plt.tight_layout(); plt.show()
+print('Level menangkap tren log jumlah penumpang; slope mengukur perubahan level log per bulan. '
+      'STL di sini memakai seluruh sampel untuk analisis historis; hasil ini bukan evaluasi forecasting tanpa kebocoran.')
+```
+
+</details>
+
+
+```text
+Estimasi varians: {'sigma2.irregular': 0.00032430786418019076, 'sigma2.level': 0.00026116988068055643, 'sigma2.trend': 2.5016458754991522e-11}
+Selisih max state terhadap statsmodels setelah 12 bulan: 2.1945580248872165e-10
+Level menangkap tren log jumlah penumpang; slope mengukur perubahan level log per bulan. STL di sini memakai seluruh sampel untuk analisis historis; hasil ini bukan evaluasi forecasting tanpa kebocoran.
+```
+
+
+![Visualisasi 7 — Pertemuan 13 — State-Space dan Kalman Filter](assets/praktikum-kalman-07.png){.analysis-figure}
+
+
+#### Jawaban Latihan 3 — Pembahasan, perhitungan, dan kesimpulan
+
+**D. Contoh perhitungan satu transisi**
+
+Misalkan secara ilustratif state sebelumnya adalah level log 5,00 dan slope 0,01:
+
+$$
+\begin{aligned}
+a^-_t&=\begin{bmatrix}1&1\\0&1\end{bmatrix}\begin{bmatrix}5{,}00\\0{,}01\end{bmatrix}\\
+&=\begin{bmatrix}5{,}01\\0{,}01\end{bmatrix}.
+\end{aligned}
+$$
+
+Jika pengamatan log tanpa musiman 5,03, inovasinya 5,03−5,01=0,02. Koreksi berikutnya adalah $K_t(0{,}02)$; gain harus dihitung dari kovarians prediksi, sehingga tidak dapat ditetapkan hanya dari dua angka mean tersebut. Ini contoh perhitungan, bukan satu baris aktual hasil filter.
+
+**E. Membaca parameter dan grafik hasil aktual**
+
+| Parameter | Estimasi sekitar | Makna |
+|---|---:|---|
+| Varians pengukuran | 0,0003243 | Noise pengamatan pada skala log tanpa musiman |
+| Varians inovasi level | 0,0002612 | Fleksibilitas perubahan level |
+| Varians inovasi slope | 2,50×10⁻¹¹ | Fleksibilitas perubahan kemiringan |
+
+Simpangan baku inovasi slope adalah
+
+$$
+\sqrt{2{,}50\times10^{-11}}\approx5{,}00\times10^{-6}.
+$$
+
+Ini sangat kecil pada skala log per bulan, sehingga slope hasil estimasi hampir konstan. Slope tetap dapat menyesuaikan pada masa awal karena ketidakpastian awal besar. Nilai kecil tidak berarti fungsi gagal; parameter optimum mendukung sedikit perubahan slope pada data dan spesifikasi ini.
+
+Pada grafik atas, titik z dibandingkan dengan level hasil fungsi sendiri dan statsmodels. Dua garis yang hampir bertumpuk menunjukkan kesesuaian estimasi. Grafik bawah memperlihatkan slope; nilai $100b_t$ mendekati pertumbuhan log bulanan dalam persen ketika b kecil. Grafik ini bukan jumlah penumpang mentah.
+
+**F. Pemeriksaan, kaitan video, dan kesimpulan**
+
+Selisih maksimum state setelah 12 bulan sekitar 2,19×10⁻¹⁰. Nilai itu menunjukkan rekursi dari nol cocok sangat dekat dengan statsmodels untuk parameter yang sama. Pemeriksaan `assert` juga memastikan hasil hingga dan kovarians semidefinit positif dalam toleransi. Pemeriksaan ini memverifikasi implementasi, bukan membuktikan model terbaik atau akurasi di luar sampel.
+
+*Visually Explained: Kalman Filters* menjelaskan bahwa pengukuran posisi bisa mengoreksi kecepatan melalui kovarians silang. Pada latihan, pasangan tersebut diganti level–slope: pengamatan level membantu memperbarui slope melalui hubungan transisi. Prinsip informasinya sama, meskipun variabelnya berbeda.
+
+STL menggunakan seluruh sampel, sehingga hasil merupakan analisis historis. Untuk evaluasi ramalan yang sah, dekomposisi dan estimasi harus dibatasi pada data latih. Mengembalikan hasil ke jumlah penumpang asli juga memerlukan pengembalian pola musiman dan pertimbangan transformasi balik; eksponensial level saja bukan ramalan lengkap bermusim.
+
+***
+## 10. Ringkasan Pertemuan 13
+
+- ▸ Model state-space: persamaan observasi + transisi; state tersembunyi diestimasi dari pengamatan berderau.
+- ▸ Kalman filter: prediksi → galat prediksi → gain → pembaruan; memberi likelihood untuk MLE.
+- ▸ Local level: q = σ²η/σ²ε mengatur kehalusan; Kalman stabil = SES.
+- ▸ Filtering (real-time) vs smoothing (historis); data hilang ditangani tanpa imputasi terpisah.
+- ▸ ARIMA, ETS, dan model struktural dapat ditulis sebagai state-space; Kalman filter adalah algoritma online O(n).
+
+### Tugas mandiri (PT & BM)
+Baca Shumway & Stoffer (2017) Bab 6. Lanjutkan Tugas 3.
+
+**Pertemuan berikutnya:** `P14_Review_Integrasi_Model.ipynb`
+
+***
+## Logbook Praktikum — Pertemuan 13
+
+Salin sel di bawah, isi, lalu unggah bersama notebook ke LMS/Virtual Lab (aktivitas PT & BM sesuai RPS).
+
+<details class="python-code">
+<summary>Kode Python · sel 12</summary>
+
+```python
+logbook = {
+    'Nama / NIM': 'Carol Dupino Pereira / 52250051',
+    'Pertemuan': 13,
+    'Tanggal praktikum': '2026-12-14',
+    'Tiga temuan terpenting (dengan angka)': ['Latihan Nil: model local level pada data latih bergap menghasilkan Q/H sekitar 0,0295; MAE holdout 10 tahun = 114,28 dan cakupan interval prediksi 95% = 9/10 atau 90%.', 'Pada Nil lengkap, gain stabil = 0,267042. Setelah 20 observasi awal, maksimum selisih absolut SES–Kalman = 0,012443 dan RMSE perbedaan = 0,002026.', 'Local linear trend pada log Airline tanpa musiman: maksimum selisih state dari nol terhadap statsmodels setelah 12 bulan sekitar 2,19e-10; varians inovasi slope sekitar 2,50e-11.'],
+    'Galat yang ditemui & cara mengatasi': 'Saat verifikasi sebelumnya, unduhan Airline gagal karena koneksi ditolak; pengujian berhasil memakai CSV lokal yang tersedia. Kode persiapan asli dosen sudah dipulihkan dan masih membaca URL, sehingga menjalankan seluruh notebook memerlukan akses URL tersebut. Pada fungsi latihan, bentuk Joseph dan simetrisasi kovarians dipakai untuk menjaga stabilitas numerik, lalu state hingga serta eigenvalue kovarians diperiksa. Selisih awal SES–Kalman ditangani melalui perbandingan setelah masa awal 20 observasi.',
+    'Latihan yang diselesaikan': 'Latihan 1: estimasi local level Nil, gap, filtered/smoothed state, ramalan dan interval holdout. Latihan 2: penurunan gain stabil dan pembandingan numerik SES–Kalman. Latihan 3: STL log Airline, filtering local linear trend dari nol, dan verifikasi terhadap statsmodels. Jawaban dilengkapi rumus, tahapan, perhitungan, serta kaitan dua transkrip video Kalman.',
+    'Pertanyaan untuk pertemuan berikutnya': 'Bagaimana memilih atau memperbarui Q dan H jika noise berubah terhadap waktu, serta bagaimana mengembalikan ramalan log Airline ke skala jumlah penumpang dengan komponen musiman dan koreksi transformasi balik?',
+}
+
+for k, v in logbook.items():
+    if isinstance(v, list):
+        print(f"{k}:")
+        for nomor, temuan in enumerate(v, start=1):
+            print(f"  {nomor}. {temuan}")
+    else:
+        print(f"{k}: {v}")
+    print()
+```
+
+</details>
+
+
+```text
+Nama / NIM: Carol Dupino Pereira / 52250051
+
+Pertemuan: 13
+
+Tanggal praktikum: 2026-12-14
+
+Tiga temuan terpenting (dengan angka):
+  1. Latihan Nil: model local level pada data latih bergap menghasilkan Q/H sekitar 0,0295; MAE holdout 10 tahun = 114,28 dan cakupan interval prediksi 95% = 9/10 atau 90%.
+  2. Pada Nil lengkap, gain stabil = 0,267042. Setelah 20 observasi awal, maksimum selisih absolut SES–Kalman = 0,012443 dan RMSE perbedaan = 0,002026.
+  3. Local linear trend pada log Airline tanpa musiman: maksimum selisih state dari nol terhadap statsmodels setelah 12 bulan sekitar 2,19e-10; varians inovasi slope sekitar 2,50e-11.
+
+Galat yang ditemui & cara mengatasi: Saat verifikasi sebelumnya, unduhan Airline gagal karena koneksi ditolak; pengujian berhasil memakai CSV lokal yang tersedia. Kode persiapan asli dosen sudah dipulihkan dan masih membaca URL, sehingga menjalankan seluruh notebook memerlukan akses URL tersebut. Pada fungsi latihan, bentuk Joseph dan simetrisasi kovarians dipakai untuk menjaga stabilitas numerik, lalu state hingga serta eigenvalue kovarians diperiksa. Selisih awal SES–Kalman ditangani melalui perbandingan setelah masa awal 20 observasi.
+
+Latihan yang diselesaikan: Latihan 1: estimasi local level Nil, gap, filtered/smoothed state, ramalan dan interval holdout. Latihan 2: penurunan gain stabil dan pembandingan numerik SES–Kalman. Latihan 3: STL log Airline, filtering local linear trend dari nol, dan verifikasi terhadap statsmodels. Jawaban dilengkapi rumus, tahapan, perhitungan, serta kaitan dua transkrip video Kalman.
+
+Pertanyaan untuk pertemuan berikutnya: Bagaimana memilih atau memperbarui Q dan H jika noise berubah terhadap waktu, serta bagaimana mengembalikan ramalan log Airline ke skala jumlah penumpang dengan komponen musiman dan koreksi transformasi balik?
+```
+
