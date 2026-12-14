@@ -8,7 +8,7 @@ Laporan praktikum pertemuan 12–13 tentang **Vector Autoregression (VAR)**, **S
 ## Akses cepat
 
 - [Laporan di Posit Connect Cloud](https://connect.posit.cloud/carol/content/01a27261-5fb5-35ca-c14a-5aa3bd16d98c)
-- [PDF lengkap dengan sampul, daftar isi, dan tautan akses](output/pdf/Laporan_Praktikum_12_13_Carol_Dupino_Pereira_52250051_Revisi.pdf)
+- [PDF lengkap dengan sampul, daftar isi, dan tautan akses](output/pdf/Laporan_Praktikum_12_13_Carol_Dupino_Pereira_52250051_Revisi_Tautan.pdf)
 - [Buka notebook VAR di Google Colab](https://colab.research.google.com/github/duartypereira6-max/Praktikum-Analisis-Runtun-Waktu/blob/main/P12_Vector_Autoregression.ipynb)
 - [Buka notebook Kalman di Google Colab](https://colab.research.google.com/github/duartypereira6-max/Praktikum-Analisis-Runtun-Waktu/blob/main/P13_State_Space_Kalman_Filter.ipynb)
 
